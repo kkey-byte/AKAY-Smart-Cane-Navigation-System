@@ -268,6 +268,7 @@ class AppSessionService extends ChangeNotifier {
   }) {
     if (_logoutFuture != null) return _logoutFuture!;
     final completion = Completer<void>();
+    final recordActivity = isLoggedIn;
     _logoutFuture = completion.future;
     identityRevision++;
     final revision = identityRevision;
@@ -290,7 +291,9 @@ class AppSessionService extends ChangeNotifier {
 
     // Firebase and local storage are critical; neither waits for GPS/cloud cleanup.
     final signingOut = Future<void>.sync(
-      () => (signOut ?? AuthService.instance.signOut)(),
+      () =>
+          signOut?.call() ??
+          AuthService.instance.signOut(recordActivity: recordActivity),
     );
     final clearingStorage = _clearStoredSession();
     unawaited(

@@ -46,6 +46,7 @@ test('both roles verify and recover accounts with branded SMTP mail and Firebase
   require.cache[dbId] = {
     id: dbId, filename: dbId, loaded: true, exports: {
       async query(sql, values) {
+        if (sql.startsWith('INSERT INTO akay_audit_events')) return {rows:[{id:'synthetic-activity'}]};
         if (sql.startsWith('INSERT INTO akay_rate_limits')) {
           const key = `${values[1]}:${values[0]}`;
           const attempts = (counts.get(key) ?? 0) + 1;

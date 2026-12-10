@@ -339,6 +339,7 @@ test('release consumes claims and invalidates outstanding transfer offers',async
 });
 
 test('HTTP endpoints reject UID-only auth and enforce consent, roles and session ownership',async()=>{
+  await pool.query(readFileSync(require.resolve('../database/migrations/011_activity_audit.sql'),'utf8').replaceAll('__USERS_TABLE__','users'));
   const express=require('express');
   // Only this test replaces the verifier with synthetic token identities. All
   // production requests go through Admin SDK verifyIdToken(token, true).
@@ -370,6 +371,7 @@ test('HTTP endpoints reject UID-only auth and enforce consent, roles and session
   const request=async(path,actor,{method='GET',body}={})=>fetch(base+path,{method,headers:{'Content-Type':'application/json',...(actor?{Authorization:`Bearer ${actor}`}:{})},...(body?{body:JSON.stringify(body)}:{})});
   try {
     assert.equal((await request('/v2/connections',null)).status,401);
+    assert.equal((await request('/v2/activity-logs',null)).status,401);
     assert.equal((await request('/v2/connections',nav.uid)).status,401);
     const registered=await request('/auth/register','synthetic:new-navigator',{method:'POST',body:{role:'visually_impaired',password:'synthetic-only'}});
     assert.equal(registered.status,200);
@@ -423,6 +425,9 @@ test('HTTP endpoints reject UID-only auth and enforce consent, roles and session
     const granted=await request(`/v2/navigators/${nav.uid}/snapshot`,`synthetic:${car.uid}`);
     assert.equal(granted.status,200);assert.equal((await granted.json()).devices[0].id,d.id);
     assert.equal((await request(`/v2/navigators/${nav.uid}/trips`,`synthetic:${car.uid}`)).status,200);
+    const logs=await request('/v2/activity-logs?module=navigation',`synthetic:${car.uid}`);
+    assert.equal(logs.status,200);
+    assert.ok((await logs.json()).events.some(event=>event.actor_id===nav.id));
     // Revoke while an Admin read is in flight: the final permission check
     // must discard the fetched trip instead of returning it to the caregiver.
     beforeRead=()=>service.revoke(nav,c.id);
@@ -434,7 +439,11 @@ test('HTTP endpoints reject UID-only auth and enforce consent, roles and session
     const machine=await fetch(base+'/v2/telemetry',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Device ${d.id}.${d.key}`},body:JSON.stringify({...reading(d.assignment,1),navigatorId:nav2.id})});
     assert.equal(machine.status,200);
     assert.equal((await pool.query('SELECT navigator_id FROM akay_readings WHERE sequence=1')).rows[0].navigator_id,nav.id);
-  } finally {await new Promise(resolve=>server.close(resolve));}
+  } finally {
+    await new Promise(resolve=>server.close(resolve));
+    // The other fixture cases reset their synthetic tables between tests.
+    await pool.query('DROP TRIGGER akay_audit_append_only ON akay_audit_events');
+  }
 });
 
 test('database enforces credential-device and alert-reading attribution',async()=>{

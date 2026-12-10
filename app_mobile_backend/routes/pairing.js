@@ -17,6 +17,8 @@ const monitoring=require('../services/monitoringService').createMonitoringServic
 const caneBatteries=require('../services/caneBatteryService').createCaneBatteryService(pool,firebase);
 const phoneLocation=require('../services/phoneLocation').createPhoneLocationService(pool,usersTable,firebase);
 const emergencies=require('../services/emergencyService').createEmergencyService(pool,usersTable,firebase);
+const {createActivityAudit,recordActivity}=require('../services/activityAudit');
+const audit=createActivityAudit({pool,usersTable});
 const router=express.Router();
 router.use((_req,res,next)=>{res.set('Cache-Control','no-store');next();});
 const route=fn=>async(req,res,next)=>{try {res.json(await fn(req));} catch(error){next(error);}};
@@ -30,8 +32,10 @@ router.post('/telemetry',route(req=>{const [id,key]=machine(req); return service
 router.post('/gps',route(req=>{const [id,key]=machine(req); return caneGps(id,key,req.body||{});}));
 router.get('/device-assignment',route(req=>{const [id,key]=machine(req); return service.hardware(id,key,async(_db,_d,_c,a)=>({assignmentId:a?.id??null}));}));
 router.use(verifyFirebase,requireProfile);
-const progress=require('../services/destinationProgress').createDestinationProgress(service.authorize,firebase,pool);
+const progress=require('../services/destinationProgress').createDestinationProgress(
+  service.authorize,firebase,pool,event=>recordActivity(pool,event));
 const destinations=require('../services/destinationAssignment').createDestinationAssignment(service.authorize,firebase,progress);
+router.get('/activity-logs',route(req=>audit.list(req.actor,req.query)));
 router.post('/navigators/:uid/destination',route(req=>destinations.send(req.actor,req.params.uid,req.body||{})));
 router.get('/destination',route(req=>destinations.pending(req.actor)));
 router.get('/destination-requests/current',route(req=>destinations.current(req.actor)));
@@ -119,15 +123,25 @@ router.put('/navigators/:uid/trips/:tripId/points',route(async req=>{
 }));
 router.put('/navigators/:uid/trips/:tripId/summary',route(async req=>{
   owner(req); await service.authorize(req.actor,req.params.uid);
-  return trips.finalizePhone(req.params.uid,req.params.tripId,req.body||{});
+  const result=await trips.finalizePhone(req.params.uid,req.params.tripId,req.body||{});
+  await recordActivity(pool,{actorId:req.actor.id,navigatorId:req.actor.id,shared:true,
+    action:'walking_track_saved',recordId:req.params.tripId,module:'navigation',
+    description:'Saved a walking track.',eventKey:`track:saved:${req.actor.id}:${req.params.tripId}`});
+  return result;
 }));
 router.delete('/navigators/:uid/trips/:tripId',route(async req=>{
   owner(req); await service.authorize(req.actor,req.params.uid);
-  return trips.remove(req.params.uid,req.params.tripId);
+  const result=await trips.remove(req.params.uid,req.params.tripId);
+  await recordActivity(pool,{actorId:req.actor.id,recordId:req.params.tripId,action:'walking_track_deleted',
+    module:'navigation',description:'Deleted a walking track.',eventKey:`track:deleted:${req.actor.id}:${req.params.tripId}`});
+  return result;
 }));
 router.delete('/navigators/:uid/location-history',route(async req=>{
   owner(req); await service.authorize(req.actor,req.params.uid);
-  return removeLocationAccount(req.params.uid);
+  const result=await removeLocationAccount(req.params.uid);
+  await recordActivity(pool,{actorId:req.actor.id,action:'location_history_deleted',module:'navigation',
+    description:'Deleted location history.'});
+  return result;
 }));
 router.use((error,_req,res,_next)=>{
   if(error instanceof ApiError) return res.status(error.status).json({code:error.code,message:error.message});

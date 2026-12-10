@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../../pages/shared/about_page.dart';
+import '../../pages/shared/activity_logs_page.dart';
 import '../../pages/shared/privacy_policy_page.dart';
 import '../../pages/shared/terms_conditions_page.dart';
 import '../../theme/gabay_theme.dart';
@@ -530,6 +531,14 @@ class _LogoutCard extends StatelessWidget {
 
 List<ProfileMenuItem> profileOthersSection(BuildContext context) {
   return [
+    ProfileMenuItem(
+      icon: Icons.history_rounded,
+      title: 'Activity Logs',
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute<void>(builder: (_) => const ActivityLogsPage()),
+      ),
+    ),
     ProfileMenuItem(
       icon: Icons.description_outlined,
       title: 'Terms & Conditions',

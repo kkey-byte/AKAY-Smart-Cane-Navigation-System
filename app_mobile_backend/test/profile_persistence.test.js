@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const {Pool}=require('pg');
 const express=require('express');
+const {createActivityAuditFixture}=require('./activityAuditFixture');
 require('../database/dateTypes');
 // Dedicated synthetic PostgreSQL instance; never loads application credentials.
 const schema=`akay_profile_test_${process.pid}_${Date.now()}`;
@@ -16,6 +17,7 @@ test('profile save and fetch persist Users and patientprofiles atomically for th
   try {
     await admin.query(`CREATE SCHEMA ${schema}`);created=true;
     pool=new Pool({...config,options:`-c search_path=${schema},public`});
+    await createActivityAuditFixture(pool);
     await pool.query(`CREATE TABLE "Users"(user_id uuid PRIMARY KEY,firebase_uid text UNIQUE,name varchar(100),email text,role text,phone varchar(20),profile_picture text,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now())`);
     await pool.query(`CREATE TABLE patientprofiles(profile_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),user_id uuid NOT NULL UNIQUE REFERENCES "Users"(user_id),age integer,gender varchar(50),birthdate date,medical_conditions text,allergies text,blood_type varchar(16),emergency_contact varchar(250),address text,created_at timestamp DEFAULT now(),updated_at timestamp DEFAULT now(),CHECK(address IS DISTINCT FROM 'synthetic-reject'))`);
     const owner=randomUUID(),other=randomUUID();
@@ -64,6 +66,8 @@ test('profile save and fetch persist Users and patientprofiles atomically for th
     assert.equal((await request({name:'Must roll back',address:'synthetic-reject'})).status,500);
     assert.deepEqual((await request()).body,before);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM patientprofiles')).rows[0].n,1);
+    const audited=(await pool.query('SELECT DISTINCT actor_id,action FROM akay_audit_events')).rows;
+    assert.deepEqual(audited,[{actor_id:owner,action:'profile_updated'}]);
   } finally {
     if(server) await new Promise(resolve=>server.close(resolve));
     await pool?.end();

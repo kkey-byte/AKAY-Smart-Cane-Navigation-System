@@ -246,7 +246,17 @@ class AuthService {
   }
 
   /// Signs out of Firebase Auth (used when Postgres role lookup fails).
-  Future<void> signOut() async {
+  Future<void> signOut({bool recordActivity = false}) async {
+    if (recordActivity) {
+      try {
+        await _requestAuth(
+          '/auth/logout',
+          {},
+        ).timeout(const Duration(seconds: 2));
+      } catch (_) {
+        // An offline audit entry must never prevent Firebase sign-out.
+      }
+    }
     await _firebaseAuth.signOut();
   }
 

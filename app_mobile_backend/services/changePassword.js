@@ -1,6 +1,7 @@
 'use strict';
 const {randomBytes,scrypt}=require('node:crypto');
 const deriveKey=require('node:util').promisify(scrypt);
+const {recordActivity}=require('./activityAudit');
 
 // A database transaction cannot atomically commit a Firebase operation. Failures
 // after contacting Firebase are explicitly reported as uncertain, never success.
@@ -28,6 +29,8 @@ module.exports=function changePassword({pool,usersTable,firebase,clock=Date.now}
       }
       contactedFirebase=true;
       await firebase.auth().updateUser(req.firebase.uid,{password});
+      await recordActivity(db,{actorId:result.rows[0].user_id,action:'password_changed',module:'account',
+        description:'Changed the account password.'});
       await db.query('COMMIT');
       return res.json({message:'Password updated successfully.'});
     } catch(error) {

@@ -2,6 +2,7 @@
 const {createHash} = require('node:crypto');
 const {createAccountMailer} = require('./accountEmail');
 const {ApiError} = require('./pairingService');
+const {recordActivity} = require('./activityAudit');
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const windowSeconds = 900;
@@ -11,7 +12,7 @@ function createPasswordReset({auth, pool, usersTable, limit, env = process.env})
 
   async function deliver(email) {
     const {rows} = await pool.query(
-      `SELECT firebase_uid FROM ${usersTable()}
+      `SELECT user_id, firebase_uid FROM ${usersTable()}
        WHERE LOWER(email)=$1 AND role IN ('caregiver', 'visually_impaired') LIMIT 2`,
       [email],
     );
@@ -20,6 +21,8 @@ function createPasswordReset({auth, pool, usersTable, limit, env = process.env})
     const admin = auth();
     const user = await admin.getUser(rows[0].firebase_uid);
     if (user.disabled || user.email?.toLowerCase() !== email) return;
+    await recordActivity(pool,{actorId:rows[0].user_id,action:'password_reset_requested',
+      module:'account',description:'Requested a password recovery email.'});
     const link = await admin.generatePasswordResetLink(user.email);
     await sendMail('passwordReset', user.email, link);
   }

@@ -10,7 +10,7 @@ function arrived(destination,fix,now=Date.now()) {
     Math.cos(rad(fix.latitude))*Math.cos(rad(destination.latitude))*Math.sin(rad(fix.longitude-destination.longitude)/2)**2;
   return 6371000*2*Math.asin(Math.sqrt(Math.min(1,a)))<=35;
 }
-function createDestinationProgress(authorize,firebase,pool) {
+function createDestinationProgress(authorize,firebase,pool,audit) {
   const ref=path=>firebase.database().ref(path);
   const current=uid=>ref(`destination_progress/${uid}`);
   // A cold RTDB transaction first proposes against null even after a get().
@@ -59,25 +59,47 @@ function createDestinationProgress(authorize,firebase,pool) {
     await updateExisting(current(actor.uid),old=>old.id===id&&!old.outcome?{...old,outcome:status,finishedAt:Date.now()}:undefined);
     const saved=(await current(actor.uid).get()).val();
     if(saved?.id!==id||!saved.outcome) return {accepted:false};
+    const activityId=await audit?.({
+      actorId:actor.id,navigatorId:actor.id,recipientId:saved.caregiver_id,shared:true,
+      action:'destination_outcome',recordId:id,module:'navigation',status:saved.outcome,
+      description:saved.outcome==='arrived'?'Arrived at the assigned destination.':'The assigned trip ended before arrival.',
+      eventKey:`destination:outcome:${id}`,occurredAt:saved.finishedAt,
+    });
     await closeDelivery(actor,id);
     if(!canNotify) {
       await updateExisting(current(actor.uid),old=>old.id===id?{...old,notified:true,notificationSuppressed:true}:undefined);
       return {accepted:true};
     }
     const notification={id,navigator_uid:actor.uid,caregiver_uid:saved.caregiver_uid,caregiver_id:saved.caregiver_id,
-      navigatorName:navigator.name||'Your navigator',status:saved.outcome,createdAt:saved.finishedAt};
+      navigatorName:navigator.name||'Your navigator',status:saved.outcome,createdAt:saved.finishedAt,
+      ...(activityId?{activityId}:{})};
     // Stable keys make retries safe after an uncertain network response.
     await publish(notification);
     await updateExisting(current(actor.uid),old=>old.id===id?{...old,notified:true}:undefined);
     return {accepted:true};
   }
   return {
+    recordRequest(request) {
+      return audit?.({
+        actorId:request.caregiver_id,navigatorId:request.navigator_id,recipientId:request.caregiver_id,
+        shared:true,action:'destination_requested',recordId:request.id,module:'navigation',status:'pending',
+        description:'Sent a walking destination request to the Navigator.',
+        eventKey:`destination:request:${request.id}`,occurredAt:request.createdAt,
+      });
+    },
     async recordDecision(request,navigator) {
+      const activityId=await audit?.({
+        actorId:request.navigator_id,navigatorId:request.navigator_id,recipientId:request.caregiver_id,
+        shared:true,action:'destination_responded',recordId:request.id,module:'navigation',status:request.status,
+        description:request.status==='accepted'?'Accepted a walking destination request.':'Declined a walking destination request.',
+        eventKey:`destination:decision:${request.id}`,occurredAt:request.respondedAt,
+      });
       await publish({
         id:`response_${request.id}`,navigator_uid:request.navigator_uid,
         caregiver_uid:request.caregiver_uid,caregiver_id:request.caregiver_id,
         navigatorName:navigator.name||'Your navigator',status:request.status,
         destinationName:request.destination.name,createdAt:request.respondedAt,
+        ...(activityId?{activityId}:{}),
       });
     },
     async start(assignment) {

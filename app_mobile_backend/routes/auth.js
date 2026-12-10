@@ -8,6 +8,7 @@ const firebase=require('../services/firebaseAdmin');
 const {createPairingService}=require('../services/pairingService');
 const {createEmailVerification}=require('../services/emailVerification');
 const {createPasswordReset}=require('../services/passwordReset');
+const {recordActivity}=require('../services/activityAudit');
 const limit=createPairingService(pool,usersTable).limit;
 const verification=createEmailVerification({auth:()=>firebase.auth(),limit});
 const passwordReset=createPasswordReset({auth:()=>firebase.auth(),pool,usersTable,limit});
@@ -37,7 +38,12 @@ router.post('/change-password',requireVerifiedEmail,require('../services/changeP
 }));
 router.post('/email-verification',requireProfile,async(req,res)=>{
   try {
-    return res.json(await verification.send(req.firebase));
+    const result=await verification.send(req.firebase);
+    if(result.status==='sent') {
+      await recordActivity(pool,{actorId:req.actor.id,action:'verification_email_sent',module:'account',
+        description:'The account requested a verification email.'});
+    }
+    return res.json(result);
   } catch(error) {
     if(error.status===429) {
       res.set('Retry-After','900');
@@ -75,7 +81,21 @@ router.post('/login',requireVerifiedEmail,async(req,res)=>{
     const result=await pool.query(`SELECT ${columns} FROM ${usersTable()} WHERE firebase_uid=$1`,[req.firebase.uid]);
     if(result.rows.length!==1) return res.status(404).json({message:'No linked account profile. Complete registration.'});
     if(!['caregiver','visually_impaired'].includes(result.rows[0].role)) return res.status(403).json({message:'Account role requires reconciliation.'});
-    return res.json({user:result.rows[0]});
+    const user=result.rows[0];
+    const authenticatedAt=req.firebase.auth_time;
+    await recordActivity(pool,{actorId:user.user_id,actorRole:user.role,action:'signed_in',
+      module:'account',description:'Signed in to AKAY.',
+      eventKey:Number.isInteger(authenticatedAt)?`sign-in:${user.user_id}:${authenticatedAt}`:undefined});
+    return res.json({user});
   } catch(_) {return res.status(503).json({message:'Account lookup unavailable.'});}
+});
+router.post('/logout',requireVerifiedEmail,requireProfile,async(req,res)=>{
+  try {
+    const authenticatedAt=req.firebase.auth_time;
+    await recordActivity(pool,{actorId:req.actor.id,action:'signed_out',module:'account',
+      description:'Requested sign-out from AKAY.',
+      eventKey:Number.isInteger(authenticatedAt)?`sign-out:${req.actor.id}:${authenticatedAt}`:undefined});
+    return res.status(204).end();
+  } catch(_) {return res.status(503).json({message:'Sign-out activity could not be recorded.'});}
 });
 module.exports=router;

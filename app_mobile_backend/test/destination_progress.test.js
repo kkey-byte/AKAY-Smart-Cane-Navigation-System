@@ -7,7 +7,7 @@ const navigator={id:'nav-db',uid:'nav-uid',role:'visually_impaired'};
 const caregiver={id:'carer-db',uid:'carer-uid',role:'caregiver'};
 const destination={latitude:10,longitude:20};
 const fix=()=>({...destination,accuracy:5,timestamp:Date.now()});
-function setup() {
+function setup(audit) {
   const data={};const sends=[];let allowed=true,failPush=false;
   const at=path=>path.split('/').reduce((v,k)=>v?.[k],data);
   const put=(path,value)=>{const parts=path.split('/');let node=data;for(const key of parts.slice(0,-1)) node=node[key]??={};if(value===null) delete node[parts.at(-1)];else node[parts.at(-1)]=value;};
@@ -24,7 +24,7 @@ function setup() {
     return {id:navigator.id,name:'Test navigator'};
   };
   const firebase={database:()=>({ref}),messaging:()=>({send:async message=>{if(failPush) throw new Error('Offline');sends.push(message);}})};
-  const service=createDestinationProgress(authorize,firebase,{query:async()=>({rows:[{token:'test-token',token_hash:'hash'}]})});
+  const service=createDestinationProgress(authorize,firebase,{query:async()=>({rows:[{token:'test-token',token_hash:'hash'}]})},audit);
   const assignment={id:'assignment-1',navigator_id:navigator.id,navigator_uid:navigator.uid,
     caregiver_id:caregiver.id,caregiver_uid:caregiver.uid,createdAt:Date.now()-1000,destination};
   return {service,data,sends,assignment,reopen:()=>createDestinationAssignment(authorize,firebase,service),revoke:()=>{allowed=false;},failPush:value=>{failPush=value;}};
@@ -107,9 +107,15 @@ test('finishing an old journey never deletes a newer pending delivery',async()=>
   assert.equal(c.data.destination_assignments[navigator.uid].id,next.id);
 });
 test('request decisions and trip outcomes reach the sending caregiver as separate notifications',async()=>{
-  const c=setup();
+  const events=new Map();
+  const c=setup(async event=>{
+    events.set(event.eventKey,event);
+    return event.eventKey;
+  });
   const requests=c.reopen();
   const {assignment}=await requests.send(caregiver,navigator.uid,{navigator_id:navigator.uid,destination:{...destination,name:'Health center',address:''}});
+  assert.equal((await requests.current(navigator)).request.activityId, `destination:request:${assignment.id}`);
+  assert.equal(events.get(`destination:request:${assignment.id}`).actorId,caregiver.id);
   await c.service.location(navigator,fix());
   assert.equal((await c.service.list(caregiver)).notifications.length,0);
   await requests.respond(navigator,assignment.id,'accept');
@@ -124,6 +130,13 @@ test('request decisions and trip outcomes reach the sending caregiver as separat
   assert.deepEqual(notifications.map(item=>item.status).sort(),['accepted','arrived']);
   assert.equal(new Set(notifications.map(item=>item.id)).size,2);
   const response=notifications.find(item=>item.status==='accepted');
+  assert.equal(response.activityId,`destination:decision:${assignment.id}`);
+  assert.equal(events.get(response.activityId).recipientId,caregiver.id);
+  assert.equal(events.get(response.activityId).status,'accepted');
+  const arrival=notifications.find(item=>item.status==='arrived');
+  assert.equal(arrival.activityId,`destination:outcome:${assignment.id}`);
+  assert.equal(events.get(arrival.activityId).status,'arrived');
+  assert.equal(events.size,3);
   await c.service.receipt(caregiver,response.id,'read');
   await c.service.receipt(caregiver,response.id,'unread');
   assert.equal((await c.service.list(caregiver)).notifications.find(item=>item.id===response.id).isRead,false);

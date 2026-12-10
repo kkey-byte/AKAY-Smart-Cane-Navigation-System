@@ -6,6 +6,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {Pool}=require('pg');
 const express=require('express');
+const {createActivityAuditFixture}=require('./activityAuditFixture');
 const config={host:'127.0.0.1',port:55439,database:'postgres',user:'akay_test',password:'',connectionTimeoutMillis:3000};
 const database=`health_status_test_${process.pid}_${Date.now()}`;
 function stub(name,exports){const id=require.resolve(name);require.cache[id]={id,filename:id,loaded:true,exports};}
@@ -40,6 +41,7 @@ test('migration preserves legacy history and health API persists only authentica
   try {
     await admin.query(`CREATE DATABASE ${database}`);created=true;
     db=new Pool({...config,database});
+    await createActivityAuditFixture(db);
     await db.query(`CREATE TABLE patientprofiles(profile_id uuid PRIMARY KEY, user_id uuid UNIQUE NOT NULL, medical_conditions text, allergies text);
       CREATE TABLE unaffected(value text); INSERT INTO unaffected VALUES('unchanged');
       CREATE TABLE patientmedication(medication_id uuid PRIMARY KEY,patient_id uuid NOT NULL REFERENCES patientprofiles(profile_id),medicine_name varchar NOT NULL,dosage varchar NOT NULL,schedule varchar NOT NULL);`);
@@ -91,6 +93,8 @@ test('migration preserves legacy history and health API persists only authentica
     assert.equal((await db.query('SELECT count(*)::int n FROM patientmedication WHERE NOT health_status_record')).rows[0].n,2);
     assert.equal((await db.query('SELECT value FROM unaffected')).rows[0].value,'unchanged');
     assert.equal((await db.query('SELECT medical_conditions FROM patientprofiles WHERE profile_id=$1',[patient])).rows[0].medical_conditions,'existing condition');
+    const audited=(await db.query('SELECT DISTINCT actor_id,action FROM akay_audit_events')).rows;
+    assert.deepEqual(audited,[{actor_id:owner,action:'health_status_updated'}]);
   } finally {
     if(server) await new Promise(resolve=>server.close(resolve));
     await db?.end();
