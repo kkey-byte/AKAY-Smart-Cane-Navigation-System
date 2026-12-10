@@ -356,7 +356,7 @@ test('HTTP endpoints reject UID-only auth and enforce consent, roles and session
       assert.equal(checkRevoked,true);
       const who=[nav,nav2,car,stranger,{uid:'new-navigator'}].find(a=>token===`synthetic:${a.uid}`);
       if(!who) throw new Error('Invalid test token');
-      return {uid:who.uid,email:`${who.uid}@example.test`};
+      return {uid:who.uid,email:`${who.uid}@example.test`,email_verified:true};
     }}),
     database:()=>({ref:()=>({orderByChild(){return this;},limitToLast(){return this;},get:async()=>{await beforeRead();return {val:()=>({synthetic:trip})};}})}),
   });

@@ -55,14 +55,18 @@ class AppSessionService extends ChangeNotifier {
   /// True when lazy-signup fields still need completion.
   bool get needsProfileCompletion => isLoggedIn && !profileComplete;
 
-  Future<void> init() async {
+  Future<void> init({String? verifiedEmail}) async {
     if (_initialized) return;
 
     final prefs = await SharedPreferences.getInstance();
-    isLoggedIn = prefs.getBool(_keyLoggedIn) ?? false;
+    final savedEmail = prefs.getString(_keyEmail);
+    isLoggedIn =
+        (prefs.getBool(_keyLoggedIn) ?? false) &&
+        verifiedEmail != null &&
+        savedEmail?.toLowerCase() == verifiedEmail.toLowerCase();
     onboardingComplete = prefs.getBool(_keyOnboardingComplete) ?? false;
     role = UserRole.fromStorage(prefs.getString(_keyRole));
-    email = prefs.getString(_keyEmail);
+    email = savedEmail;
     userId = prefs.getString(_keyUserId);
     authToken = null;
     await prefs.remove(_keyAuthToken);

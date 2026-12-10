@@ -22,3 +22,25 @@ API route prefixes: `/api/auth`, `/api/search`, `/api/navigation`, and `/api/pro
 Configure the Flutter app to use this server's reachable address. For a physical device, use the host computer's LAN address and allow the configured port through its firewall.
 
 Local secrets, installed dependencies, and uploaded files are excluded from Git.
+
+## Account verification
+
+Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
+`SMTP_PASSWORD`, and `AKAY_EMAIL_FROM` in the backend environment. Use a sender
+address approved by the SMTP provider. Port 587 uses STARTTLS and port 465 uses
+TLS from connection when `SMTP_SECURE=true`. Firebase Admin generates and
+validates the one-time links, including expiration. Apply the existing pairing
+migrations so the verification endpoint can use the shared rate-limit table.
+
+Deploy the updated app, API and Realtime Database rules together. Both account
+roles, including existing accounts with an unverified email, need a verified
+Firebase email to sign in and access protected account data. Users can request
+another email from the verification screen, with up to three requests per
+15-minute rate-limit window.
+
+From the repository root, run the local Firebase and SMTP integration test.
+The test uses a loopback SMTP inbox and a demo Firebase project.
+
+```powershell
+firebase emulators:exec --only auth,database --project demo-akay-email-verification --config firebase/emulator.json "node --test app_mobile_backend/test/email_verification.integration.test.js"
+```
