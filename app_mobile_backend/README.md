@@ -44,3 +44,17 @@ The test uses a loopback SMTP inbox and a demo Firebase project.
 ```powershell
 firebase emulators:exec --only auth,database --project demo-akay-email-verification --config firebase/emulator.json "node --test app_mobile_backend/test/email_verification.integration.test.js"
 ```
+
+## Password recovery
+
+Both account roles can use **Forgot Password** from sign-in. The reset email
+uses the same SMTP sender. Its link opens Firebase’s hosted password reset
+screen, where Firebase applies the project’s password policy, expires the
+code, and prevents reuse. Configure the Firebase Authentication password
+policy to match AKAY’s password requirements before production rollout.
+
+The public request returns the same confirmation for matching and unknown
+addresses. Requests are limited by IP and email. Password recovery changes
+the Firebase credential used for sign-in and preserves the linked PostgreSQL
+account and role. The integration test above also checks email delivery and
+sign-in after reset for both roles.

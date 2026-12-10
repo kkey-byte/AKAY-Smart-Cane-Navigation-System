@@ -51,6 +51,19 @@ class AuthService {
 
   Future<User?> restoredUser() => _firebaseAuth.authStateChanges().first;
 
+  Future<String> requestPasswordReset(String email) async {
+    final body = await _requestAuth('/auth/forgot-password', {
+      'email': email.trim().toLowerCase(),
+    }, signedIn: false);
+    final message = body['message'];
+    if (message is! String || message.isEmpty) {
+      throw AuthException(
+        'The reset request could not be confirmed. Try again.',
+      );
+    }
+    return message;
+  }
+
   Future<bool> sendVerificationEmail() async {
     final body = await _requestAuth('/auth/email-verification', {});
     return switch (body['status']) {
@@ -286,10 +299,11 @@ class AuthService {
     String path,
     Map<String, dynamic> payload, {
     bool forceRefresh = false,
+    bool signedIn = true,
   }) async {
-    final current = _firebaseAuth.currentUser;
+    final current = signedIn ? _firebaseAuth.currentUser : null;
     final idToken = await current?.getIdToken(forceRefresh);
-    if (idToken == null || idToken.isEmpty) {
+    if (signedIn && (idToken == null || idToken.isEmpty)) {
       throw AuthException('Sign in again to continue.');
     }
     final encoded = jsonEncode(payload);
@@ -303,7 +317,7 @@ class AuthService {
     Object? lastError;
 
     for (final base in bases) {
-      if (_firebaseAuth.currentUser?.uid != current?.uid) {
+      if (signedIn && _firebaseAuth.currentUser?.uid != current?.uid) {
         throw AuthException('Account changed. Sign in again to continue.');
       }
       final uri = Uri.parse('$base$path');
@@ -317,7 +331,7 @@ class AuthService {
             .post(
               uri,
               headers: {
-                'Authorization': 'Bearer $idToken',
+                if (idToken != null) 'Authorization': 'Bearer $idToken',
                 'Content-Type': 'application/json; charset=UTF-8',
                 'Accept': 'application/json',
               },
@@ -346,7 +360,7 @@ class AuthService {
         code: 'auth_server_unreachable',
       );
     }
-    if (_firebaseAuth.currentUser?.uid != current?.uid) {
+    if (signedIn && _firebaseAuth.currentUser?.uid != current?.uid) {
       throw AuthException('Account changed. Sign in again to continue.');
     }
 
