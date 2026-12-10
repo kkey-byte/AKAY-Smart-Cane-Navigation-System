@@ -9,6 +9,7 @@ import '../theme/gabay_theme.dart';
 import '../widgets/auth/gabay_auth_scaffold.dart';
 import 'signup_page.dart';
 import 'email_verification_page.dart';
+import 'forgot_password_page.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -161,6 +162,21 @@ class _LoginPageState extends State<LoginPage> {
                 ),
                 const Expanded(child: Text('Remember me')),
               ],
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton(
+                onPressed: isLoading
+                    ? null
+                    : () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => ForgotPasswordPage(
+                            initialEmail: emailController.text.trim(),
+                          ),
+                        ),
+                      ),
+                child: const Text('Forgot Password?'),
+              ),
             ),
             const SizedBox(height: 16),
             if (errorMessage != null)

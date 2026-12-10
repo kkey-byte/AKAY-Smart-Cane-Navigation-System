@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const {once} = require('node:events');
+const {setTimeout: sleep} = require('node:timers/promises');
 const {test} = require('node:test');
 const express = require('express');
 const {SMTPServer} = require('smtp-server');
@@ -11,7 +12,7 @@ const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
 const databaseEmulator = process.env.FIREBASE_DATABASE_EMULATOR_HOST;
 const projectId = 'demo-akay-email-verification';
 
-test('both roles receive branded SMTP mail and cannot use account APIs before verification', {
+test('both roles verify and recover accounts with branded SMTP mail and Firebase action links', {
   skip: !emulator,
 }, async t => {
   assert.match(emulator, /^(127\.0\.0\.1|localhost):9099$/);
@@ -46,7 +47,7 @@ test('both roles receive branded SMTP mail and cannot use account APIs before ve
     id: dbId, filename: dbId, loaded: true, exports: {
       async query(sql, values) {
         if (sql.startsWith('INSERT INTO akay_rate_limits')) {
-          const key = values[0];
+          const key = `${values[1]}:${values[0]}`;
           const attempts = (counts.get(key) ?? 0) + 1;
           counts.set(key, attempts);
           return {rows: [{attempts}]};
@@ -57,6 +58,9 @@ test('both roles receive branded SMTP mail and cannot use account APIs before ve
             profiles.set(uid, {uid, id: uid, user_id: uid, firebase_uid: uid, email, role});
           }
           return {rows: [profiles.get(uid)]};
+        }
+        if (sql.includes('WHERE LOWER(email)=$1')) {
+          return {rows: [...profiles.values()].filter(profile => profile.email === values[0])};
         }
         assert.match(sql, /FROM users WHERE firebase_uid=\$1/);
         return {rows: profiles.has(values[0]) ? [profiles.get(values[0])] : []};
@@ -84,7 +88,10 @@ test('both roles receive branded SMTP mail and cannot use account APIs before ve
   const request = async (path, token, body) => {
     const response = await fetch(base + path, {
       method: body ? 'POST' : 'GET',
-      headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
+      headers: {
+        ...(token ? {Authorization: 'Bearer ' + token} : {}),
+        'Content-Type': 'application/json',
+      },
       body: body ? JSON.stringify(body) : undefined,
     });
     return {status: response.status, body: await response.json()};
@@ -92,16 +99,30 @@ test('both roles receive branded SMTP mail and cannot use account APIs before ve
 
   // The first MIME part is plain text. Decode soft wraps and quoted-printable
   // escapes to extract the actual link received over SMTP.
-  function deliveredLink(message) {
-    assert.match(message.mime, /Subject: Verify your AKAY email address/);
+  function deliveredLink(message, mode = 'verifyEmail') {
+    const subject = mode === 'verifyEmail'
+      ? 'Subject: Verify your AKAY email address'
+      : 'Subject: Reset your AKAY password';
+    assert.ok(message.mime.includes(subject));
     assert.match(message.mime, /Content-ID: <akay-logo>/);
     assert.match(message.mime, /Content-Type: image\/png/);
     const unfolded = message.mime.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g,
       (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-    const match = unfolded.match(/^http\S+mode=verifyEmail\S+/m);
-    assert.ok(match, 'Plain-text email must contain the Firebase verification link');
+    const match = unfolded.match(new RegExp(`^http\\S+mode=${mode}\\S+`, 'm'));
+    assert.ok(match, 'Plain-text email must contain the Firebase action link');
     return new URL(match[0]);
   }
+
+  async function waitForMail(index) {
+    const deadline = Date.now() + 6000;
+    while (!received[index] && Date.now() < deadline) await sleep(25);
+    assert.ok(received[index], 'SMTP test inbox did not receive the expected message');
+    return received[index];
+  }
+
+  assert.equal((await request('/auth/forgot-password', null, {email: 'invalid'})).status, 400);
+  const unknown = await request('/auth/forgot-password', null, {email: 'unknown@example.test'});
+  assert.equal(unknown.status, 202);
 
   async function ownLocationStatus(uid, token) {
     const location = new URL('http://' + databaseEmulator + '/phone_location/' + uid + '.json');
@@ -146,6 +167,24 @@ test('both roles receive branded SMTP mail and cannot use account APIs before ve
     assert.deepEqual((await request('/protected', login.body.idToken)).body, {role});
     assert.equal((await request('/auth/login', login.body.idToken, {})).body.user.role, role);
     assert.deepEqual((await request('/auth/email-verification', login.body.idToken, {})).body, {status: 'already_verified'});
+
+    const nextMessage = received.length;
+    const reset = await request('/auth/forgot-password', null, {email: ' ' + email.toUpperCase() + ' '});
+    assert.deepEqual(reset, unknown);
+    const message = await waitForMail(nextMessage);
+    assert.equal(message.to, email);
+    const resetCode = deliveredLink(message, 'resetPassword').searchParams.get('oobCode');
+    assert.ok(resetCode);
+    const newPassword = 'Synthetic-recovery2!';
+    assert.equal((await authApi('resetPassword', {oobCode: 'invalid-code', newPassword})).status, 400);
+    assert.equal((await authApi('resetPassword', {oobCode: resetCode, newPassword})).status, 200);
+    assert.equal((await authApi('resetPassword', {oobCode: resetCode, newPassword})).status, 400);
+    assert.equal((await authApi('signInWithPassword', credentials)).status, 400);
+    const recovered = await authApi('signInWithPassword', {...credentials, password: newPassword});
+    assert.equal(recovered.status, 200);
+    assert.deepEqual((await request('/protected', recovered.body.idToken)).body, {role});
+    assert.equal((await request('/auth/login', recovered.body.idToken, {})).body.user.role, role);
   }
-  assert.equal(received.length, 6);
+  assert.equal(received.length, 8);
+  assert.equal(received.some(message => message.to === 'unknown@example.test'), false);
 });

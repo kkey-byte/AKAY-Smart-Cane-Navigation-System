@@ -7,12 +7,30 @@ const {verifyFirebaseIdentity,requireVerifiedEmail,requireProfile}=require('../m
 const firebase=require('../services/firebaseAdmin');
 const {createPairingService}=require('../services/pairingService');
 const {createEmailVerification}=require('../services/emailVerification');
-const verification=createEmailVerification({auth:()=>firebase.auth(),limit:createPairingService(pool,usersTable).limit});
+const {createPasswordReset}=require('../services/passwordReset');
+const limit=createPairingService(pool,usersTable).limit;
+const verification=createEmailVerification({auth:()=>firebase.auth(),limit});
+const passwordReset=createPasswordReset({auth:()=>firebase.auth(),pool,usersTable,limit});
 const router=express.Router();
 // Also identifies the loaded route version on unauthenticated health probes.
 router.use((_req,res,next)=>{res.set('X-Akay-Password-Change','v1');next();});
-router.use(verifyFirebaseIdentity);
 router.use((_req,res,next)=>{res.set('Cache-Control','no-store');next();});
+router.post('/forgot-password',async(req,res)=>{
+  try {
+    await passwordReset(req.body?.email,req.ip??'unknown');
+    return res.status(202).json({
+      message:'If an AKAY account matches that email, you’ll receive a password reset link.',
+    });
+  } catch(error) {
+    if(error.status===400) return res.status(400).json({code:error.code,message:error.message});
+    if(error.status===429) {
+      res.set('Retry-After','900');
+      return res.status(429).json({code:'rate_limited',message:'Too many reset requests. Try again in 15 minutes.'});
+    }
+    return res.status(503).json({code:'password_reset_unavailable',message:'Password recovery is temporarily unavailable. Try again shortly.'});
+  }
+});
+router.use(verifyFirebaseIdentity);
 const columns='user_id,firebase_uid,name,email,role,phone,profile_picture,created_at,updated_at';
 router.post('/change-password',requireVerifiedEmail,require('../services/changePassword')({
   pool,usersTable,firebase,
