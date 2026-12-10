@@ -11,11 +11,13 @@ class NotificationCard extends StatelessWidget {
     required this.notification,
     required this.onTap,
     required this.onDismissed,
+    this.onMarkUnread,
   });
 
   final GabayNotification notification;
   final VoidCallback onTap;
   final VoidCallback onDismissed;
+  final VoidCallback? onMarkUnread;
 
   Color _iconColor(GabayThemeExtension g) {
     switch (notification.category) {
@@ -159,6 +161,11 @@ class NotificationCard extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(height: 6),
+                        if (onMarkUnread != null)
+                          TextButton(
+                            onPressed: onMarkUnread,
+                            child: const Text('Mark as unread'),
+                          ),
                         if (incident != null) ...[
                           Container(
                             padding: const EdgeInsets.symmetric(
