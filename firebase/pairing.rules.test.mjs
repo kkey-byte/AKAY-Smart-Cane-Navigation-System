@@ -5,7 +5,7 @@ import {ref,get,set,update,onValue} from 'firebase/database';
 let env;
 before(async()=>{env=await initializeTestEnvironment({projectId:'demo-akay-breadcrumbs',database:{host:'127.0.0.1',port:9009,rules:await readFile(new URL('./database.rules.json',import.meta.url),'utf8')}});});
 after(async()=>{await env?.cleanup();});
-const db=uid=>env.authenticatedContext(uid).database();
+const db=(uid,verified=true)=>env.authenticatedContext(uid,{email_verified:verified}).database();
 const trip=()=>({ownerId:'navigator',name:'Synthetic walk',startedAt:Date.now()-5000,status:'recording',points:{'00000000':{latitude:12.3,longitude:123.4,accuracy:8,time:Date.now()-1000}}});
 test('owner records; caregiver and strangers require backend, even with legacy grants',async()=>{
   const owner=db('navigator'),caregiver=db('caregiver');
@@ -31,6 +31,8 @@ test('phone GPS has explicit own-account attribution and coordinate validation',
   await assertFails(get(ref(db('caregiver'),'phone_location/navigator')));
   await assertFails(set(ref(db('navigator'),'phone_location/navigator'),{...value,latitude:100}));
   await assertFails(set(ref(db('navigator'),'phone_location/navigator'),{...value,source:'cane'}));
+  await assertFails(get(ref(db('navigator',false),'phone_location/navigator')));
+  await assertFails(set(ref(db('unverified',false),'phone_location/unverified'),value));
 });
 test('caregiver subscription cannot start even if a client supplies a navigator UID',async()=>{
   await new Promise((resolve,reject)=>{

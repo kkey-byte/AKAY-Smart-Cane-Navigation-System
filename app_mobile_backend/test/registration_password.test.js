@@ -15,9 +15,13 @@ stub('../database/db',{query:async(sql,values)=>{
   return {rows:[profile]};
 }});
 stub('../database/ensureUsersTable',{usersTable:()=> 'users'});
-stub('../middleware/identity',{verifyFirebase:(req,_res,next)=>{
-  req.firebase={uid:profile.firebase_uid,email:profile.email};next();
-}});
+stub('../middleware/identity',{
+  verifyFirebaseIdentity:(req,_res,next)=>{
+    req.firebase={uid:profile.firebase_uid,email:profile.email};next();
+  },
+  requireProfile:(_req,_res,next)=>next(),
+  requireVerifiedEmail:(_req,_res,next)=>next(),
+});
 const app=express();app.use(express.json());app.use('/auth',require('../routes/auth'));
 
 test('registration validates passwords, stores salted hashes, and excludes hashes from responses',async()=>{

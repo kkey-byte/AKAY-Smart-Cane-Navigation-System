@@ -49,6 +49,57 @@ class AuthService {
   final FirebaseAuth _firebaseAuth;
   String? _workingBaseUrl;
 
+  Future<User?> restoredUser() => _firebaseAuth.authStateChanges().first;
+
+  Future<bool> sendVerificationEmail() async {
+    final body = await _requestAuth('/auth/email-verification', {});
+    return switch (body['status']) {
+      'sent' => true,
+      'already_verified' => false,
+      _ => throw AuthException(
+        'Verification email status could not be confirmed.',
+      ),
+    };
+  }
+
+  Future<AuthResult> completeVerification() async {
+    final current = _firebaseAuth.currentUser;
+    if (current == null) throw AuthException('Sign in again to continue.');
+    try {
+      await current.reload();
+      final refreshed = _firebaseAuth.currentUser;
+      if (refreshed == null || refreshed.uid != current.uid) {
+        throw AuthException('Account changed. Sign in again to continue.');
+      }
+      if (!refreshed.emailVerified) throw _verificationRequired();
+      return await _postAuth('/auth/login', {}, forceRefresh: true);
+    } on FirebaseAuthException catch (error) {
+      throw AuthException(_mapFirebaseError(error), code: error.code);
+    }
+  }
+
+  Future<void> storeVerifiedSession(AuthResult result) async {
+    final user = result.user;
+    await AppSessionService.instance.loginSession(
+      userEmail: user.email,
+      userRole: user.role,
+      id: user.userId,
+    );
+    await AppSessionService.instance.updateProfileCache(
+      name: user.name,
+      phone: user.phone,
+      profilePicture: user.profilePicture,
+      profileComplete:
+          user.name?.trim().isNotEmpty == true &&
+          user.phone?.trim().isNotEmpty == true,
+    );
+  }
+
+  AuthException _verificationRequired() => AuthException(
+    'Verify your email address to continue.',
+    code: 'email_not_verified',
+  );
+
   Future<void> changePassword({
     required String currentPassword,
     required String newPassword,
@@ -167,10 +218,12 @@ class AuthService {
     };
 
     try {
-      return await _postAuth('/auth/register', payload);
+      final result = await _postAuth('/auth/register', payload);
+      if (!firebaseUser.emailVerified) throw _verificationRequired();
+      return result;
     } on AuthException catch (e) {
       // Profile already in Postgres — treat as success and load it.
-      if (e.statusCode == 409) {
+      if (e.statusCode == 409 && firebaseUser.emailVerified) {
         return _postAuth('/auth/login', {'firebase_uid': firebaseUid});
       }
       // An uncertain server outcome must never delete an authenticated account.
@@ -204,6 +257,7 @@ class AuthService {
     if (firebaseUid == null || firebaseUid.isEmpty) {
       throw AuthException('Firebase did not return a user after login.');
     }
+    if (credential.user?.emailVerified != true) throw _verificationRequired();
 
     return _postAuth('/auth/login', {
       'firebase_uid': firebaseUid,
@@ -214,9 +268,27 @@ class AuthService {
 
   Future<AuthResult> _postAuth(
     String path,
-    Map<String, dynamic> payload,
-  ) async {
-    final idToken = await _firebaseAuth.currentUser?.getIdToken();
+    Map<String, dynamic> payload, {
+    bool forceRefresh = false,
+  }) async {
+    final body = await _requestAuth(path, payload, forceRefresh: forceRefresh);
+    final userRaw = body['user'] ?? body['data'] ?? body;
+    try {
+      final user = AppUser.fromJson(_asStringKeyMap(userRaw));
+      final token = (body['token'] ?? body['access_token'])?.toString();
+      return AuthResult(user: user, token: token);
+    } on FormatException catch (e) {
+      throw AuthException(e.message);
+    }
+  }
+
+  Future<Map<String, dynamic>> _requestAuth(
+    String path,
+    Map<String, dynamic> payload, {
+    bool forceRefresh = false,
+  }) async {
+    final current = _firebaseAuth.currentUser;
+    final idToken = await current?.getIdToken(forceRefresh);
     if (idToken == null || idToken.isEmpty) {
       throw AuthException('Sign in again to continue.');
     }
@@ -231,6 +303,9 @@ class AuthService {
     Object? lastError;
 
     for (final base in bases) {
+      if (_firebaseAuth.currentUser?.uid != current?.uid) {
+        throw AuthException('Account changed. Sign in again to continue.');
+      }
       final uri = Uri.parse('$base$path');
       if (kReleaseMode && uri.scheme != 'https') {
         throw AuthException(
@@ -248,7 +323,9 @@ class AuthService {
               },
               body: encoded,
             )
-            .timeout(const Duration(seconds: 12));
+            .timeout(
+              Duration(seconds: path == '/auth/email-verification' ? 25 : 12),
+            );
         _workingBaseUrl = base;
         SecureApi.preferredBase = base;
         response = attempt;
@@ -269,6 +346,9 @@ class AuthService {
         code: 'auth_server_unreachable',
       );
     }
+    if (_firebaseAuth.currentUser?.uid != current?.uid) {
+      throw AuthException('Account changed. Sign in again to continue.');
+    }
 
     final body = _decodeBody(response.body);
 
@@ -278,17 +358,14 @@ class AuthService {
                   body['error'] ??
                   'Authentication failed (${response.statusCode})')
               .toString();
-      throw AuthException(message, statusCode: response.statusCode);
+      throw AuthException(
+        message,
+        statusCode: response.statusCode,
+        code: body['code']?.toString(),
+      );
     }
 
-    final userRaw = body['user'] ?? body['data'] ?? body;
-    try {
-      final user = AppUser.fromJson(_asStringKeyMap(userRaw));
-      final token = (body['token'] ?? body['access_token'])?.toString();
-      return AuthResult(user: user, token: token);
-    } on FormatException catch (e) {
-      throw AuthException(e.message, statusCode: response.statusCode);
-    }
+    return body;
   }
 
   Map<String, dynamic> _asStringKeyMap(dynamic value) {

@@ -3,6 +3,7 @@ import '../widgets/shared/gabay_modal_motion.dart';
 import '../theme/gabay_typography.dart';
 import '../widgets/shared/gabay_accent_icon.dart';
 import 'package:flutter/material.dart';
+import 'email_verification_page.dart';
 import '../widgets/shared/gabay_selection_dialog.dart';
 
 import '../models/user_role.dart';
@@ -171,6 +172,17 @@ class _SignupPageState extends State<SignupPage> {
       }
     } on AuthException catch (e) {
       if (!mounted) return;
+      if (e.code == 'email_not_verified') {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => EmailVerificationPage(
+              email: emailController.text.trim(),
+              sendOnOpen: true,
+            ),
+          ),
+        );
+        return;
+      }
       showGabayTopMessage(context, SnackBar(content: Text(e.message)));
     } catch (_) {
       if (!mounted) return;

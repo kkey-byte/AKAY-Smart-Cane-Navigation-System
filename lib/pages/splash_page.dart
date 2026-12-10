@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../navigation/role_router.dart';
 import '../services/app_session_service.dart';
+import '../services/auth_service.dart';
 import '../widgets/shared/gabay_page_route.dart';
 import 'landing_page.dart';
+import 'email_verification_page.dart';
 
 class SplashPage extends StatefulWidget {
   const SplashPage({super.key});
@@ -21,8 +23,24 @@ class _SplashPageState extends State<SplashPage> {
   }
 
   Future<void> _bootstrap() async {
-    await AppSessionService.instance.init();
+    final account = await AuthService.instance.restoredUser();
+    await AppSessionService.instance.init(
+      verifiedEmail: account?.emailVerified == true ? account?.email : null,
+    );
     if (!mounted) return;
+    final email = account?.email;
+    if (email != null && !AppSessionService.instance.isLoggedIn) {
+      Navigator.pushReplacement(
+        context,
+        GabayPageRoute(
+          page: EmailVerificationPage(
+            email: email,
+            checkOnOpen: account!.emailVerified,
+          ),
+        ),
+      );
+      return;
+    }
     _navigateNext();
   }
 

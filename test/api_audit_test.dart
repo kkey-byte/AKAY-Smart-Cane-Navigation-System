@@ -15,11 +15,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class TestUser extends Fake implements User {
   int deletions = 0;
+  bool verified = false;
+  bool requestedFreshToken = false;
+  @override
+  bool get emailVerified => verified;
   @override
   String get uid => 'synthetic-user';
   @override
-  Future<String?> getIdToken([bool forceRefresh = false]) async =>
-      'synthetic-token';
+  Future<String?> getIdToken([bool forceRefresh = false]) async {
+    requestedFreshToken = forceRefresh;
+    return 'synthetic-token';
+  }
+
+  @override
+  Future<void> reload() async {}
   @override
   Future<void> delete() async {
     deletions++;
@@ -46,7 +55,7 @@ class TestAuth extends Fake implements FirebaseAuth {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
-    'navigator and caregiver signup send password for backend hashing',
+    'both roles register a profile and get access only after verification refresh',
     () async {
       for (final role in [UserRole.navigator, UserRole.caregiver]) {
         final auth = TestAuth();
@@ -55,8 +64,13 @@ void main() {
           baseUrl: 'https://api.example.test/api',
           client: MockClient((request) async {
             final body = jsonDecode(request.body) as Map;
-            expect(body['role'], role.backendValue);
-            expect(body['password'], 'synthetic-only');
+            if (request.url.path.endsWith('/register')) {
+              expect(body['role'], role.backendValue);
+              expect(body['password'], 'synthetic-only');
+            } else {
+              expect(request.url.path, '/api/auth/login');
+              expect(auth.person.requestedFreshToken, isTrue);
+            }
             return http.Response(
               jsonEncode({
                 'user': {
@@ -70,11 +84,22 @@ void main() {
             );
           }),
         );
-        final result = await service.register(
-          email: 'synthetic@example.test',
-          password: 'synthetic-only',
-          role: role,
+        await expectLater(
+          service.register(
+            email: 'synthetic@example.test',
+            password: 'synthetic-only',
+            role: role,
+          ),
+          throwsA(
+            isA<AuthException>().having(
+              (e) => e.code,
+              'code',
+              'email_not_verified',
+            ),
+          ),
         );
+        auth.person.verified = true;
+        final result = await service.completeVerification();
         expect(result.user.role, role);
         expect(result.token, isNull);
       }

@@ -2,7 +2,7 @@
 const firebase = require('../services/firebaseAdmin');
 const pool = require('../database/db');
 const {usersTable} = require('../database/ensureUsersTable');
-async function verifyFirebase(req,res,next) {
+async function verifyFirebaseIdentity(req,res,next) {
   const match = /^Bearer (\S+)$/.exec(req.headers.authorization || '');
   if(!match) return res.status(401).json({code:'sign_in_required',message:'A Firebase ID token is required.'});
   try {
@@ -13,6 +13,15 @@ async function verifyFirebase(req,res,next) {
     return res.status(401).json({code:'session_invalid',message:'Sign in again to continue.'});
   }
 }
+function requireVerifiedEmail(req,res,next) {
+  if(req.firebase?.email_verified!==true) {
+    return res.status(403).json({code:'email_not_verified',message:'Verify your email address to continue.'});
+  }
+  return next();
+}
+function verifyFirebase(req,res,next) {
+  return verifyFirebaseIdentity(req,res,()=>requireVerifiedEmail(req,res,next));
+}
 async function requireProfile(req,res,next) {
   try {
     const result=await pool.query(`SELECT user_id AS id,firebase_uid AS uid,role,name FROM ${usersTable()} WHERE firebase_uid=$1`,[req.firebase.uid]);
@@ -22,4 +31,4 @@ async function requireProfile(req,res,next) {
     return next();
   } catch (_) { return res.status(503).json({code:'account_unavailable',message:'Account verification unavailable.'}); }
 }
-module.exports={verifyFirebase,requireProfile};
+module.exports={verifyFirebase,verifyFirebaseIdentity,requireVerifiedEmail,requireProfile};

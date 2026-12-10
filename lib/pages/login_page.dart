@@ -8,6 +8,7 @@ import '../services/auth_service.dart';
 import '../theme/gabay_theme.dart';
 import '../widgets/auth/gabay_auth_scaffold.dart';
 import 'signup_page.dart';
+import 'email_verification_page.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -44,20 +45,7 @@ class _LoginPageState extends State<LoginPage> {
       // Role comes only from PostgreSQL — never from the login UI.
       final roleFromDb = result.user.role.backendValue;
 
-      await AppSessionService.instance.loginSession(
-        userEmail: result.user.email,
-        userRole: result.user.role,
-        id: result.user.userId,
-        token: result.user.firebaseUid ?? result.token,
-      );
-      await AppSessionService.instance.updateProfileCache(
-        name: result.user.name,
-        phone: result.user.phone,
-        profilePicture: result.user.profilePicture,
-        profileComplete:
-            (result.user.name?.trim().isNotEmpty == true) &&
-            (result.user.phone?.trim().isNotEmpty == true),
-      );
+      await AuthService.instance.storeVerifiedSession(result);
 
       if (!mounted) return;
 
@@ -74,6 +62,16 @@ class _LoginPageState extends State<LoginPage> {
         });
       }
     } on AuthException catch (e) {
+      if (e.code == 'email_not_verified') {
+        if (!mounted) return;
+        final email = emailController.text.trim();
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => EmailVerificationPage(email: email),
+          ),
+        );
+        return;
+      }
       await AuthService.instance.signOut();
       await AppSessionService.instance.logout();
       if (!mounted) return;
