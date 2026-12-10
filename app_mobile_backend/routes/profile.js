@@ -7,6 +7,7 @@ const {
 
 const router = express.Router();
 const {verifyFirebase,requireProfile}=require("../middleware/identity");
+const {recordActivity}=require('../services/activityAudit');
 router.use(verifyFirebase,requireProfile);
 router.use((_req,res,next)=>{res.set("Cache-Control","no-store");next();});
 
@@ -293,6 +294,8 @@ router.put("/", require('../middleware/validateProfile'), async (req, res) => {
       );
     }
 
+    await recordActivity(client,{actorId:resolvedUserId,action:'profile_updated',module:'profile',
+      description:'Updated profile information.'});
     await client.query("COMMIT");
 
     const user = userResult.rows[0];

@@ -2,6 +2,7 @@
 const pool = require('../database/db');
 const {patientProfilesTable} = require('../database/ensurePatientProfilesTable');
 const model = require('../models/patientHealthStatus');
+const {recordActivity} = require('../services/activityAudit');
 // Actor comes only from verified Firebase middleware; no caller-selected patient.
 async function patient(db, actor, lock = false) {
   return (await db.query(`SELECT profile_id FROM ${patientProfilesTable()} WHERE user_id=$1${lock ? ' FOR UPDATE' : ''}`, [actor.id])).rows[0];
@@ -27,6 +28,8 @@ async function put(req,res) {
       return res.status(409).json({message:'Save your patient profile before adding health status.'});
     }
     const result=await model.save(client,owner.profile_id,patch);
+    await recordActivity(client,{actorId:req.actor.id,recordId:owner.profile_id,
+      action:'health_status_updated',module:'profile',description:'Updated health information.'});
     await client.query('COMMIT');
     return res.json({health_status:result});
   } catch (_) {

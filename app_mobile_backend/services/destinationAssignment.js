@@ -20,6 +20,7 @@ function createDestinationAssignment(authorize, firebase, progress) {
   const publicRequest = request => request && {
     id: request.id, caregiverName: request.caregiverName, destination: request.destination,
     createdAt: request.createdAt, status: request.status, isRead: request.isRead === true,
+    ...(request.activityId ? {activityId: request.activityId} : {}),
   };
 
   async function authorizedNavigator(request) {
@@ -40,7 +41,16 @@ function createDestinationAssignment(authorize, firebase, progress) {
       if (error.status === 403 || error.status === 404) return null;
       throw error;
     }
-    return request;
+    return logRequest(request);
+  }
+
+  async function logRequest(request) {
+    if (request.activityId) return request;
+    const activityId = await progress?.recordRequest?.(request);
+    if (!activityId) return request;
+    await updateExistingRequest(request.navigator_uid, current =>
+      current.id === request.id && !current.activityId ? {...current, activityId} : undefined);
+    return {...request, activityId};
   }
 
   async function notifyDecision(request, navigator) {
@@ -94,7 +104,7 @@ function createDestinationAssignment(authorize, firebase, progress) {
         return assignment;
       });
       if (!result.committed) fail(409, 'A destination changed or is still being opened. Try again shortly.');
-      return {assignment};
+      return {assignment: await logRequest(assignment)};
     },
 
     async current(actor) {
