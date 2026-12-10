@@ -169,7 +169,7 @@ class DestinationAssignmentService {
       return {...data, 'assignment': null};
     }
     return data;
-  });
+  }, interval: const Duration(seconds: 3));
 
   Future<void> cancel(
     String id, {

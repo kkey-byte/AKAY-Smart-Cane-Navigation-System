@@ -67,12 +67,14 @@ class TrackPage extends StatefulWidget {
     this.dashboardService,
     this.firebaseAuth,
     this.watchSharedNavigators,
+    this.onAssignedRouteStarted,
   });
 
   final TrackPageRole role;
   final DashboardService? dashboardService;
   final FirebaseAuth? firebaseAuth;
   final Stream<Map<String, String>> Function(String uid)? watchSharedNavigators;
+  final VoidCallback? onAssignedRouteStarted;
 
   @override
   State<TrackPage> createState() => TrackPageState();
@@ -292,7 +294,8 @@ class TrackPageState extends State<TrackPage> {
     if (!mounted ||
         !_isNavigatorMode ||
         _receivingAssignment ||
-        assignment is! Map) {
+        assignment is! Map ||
+        assignment['status'] != 'accepted') {
       return;
     }
     final id = assignment['id'];
@@ -327,6 +330,7 @@ class TrackPageState extends State<TrackPage> {
           return;
         }
         _receivedAssignmentId = id;
+        widget.onAssignedRouteStarted?.call();
       }
       await DestinationAssignmentService.instance.acknowledge(id);
     } catch (_) {
@@ -978,7 +982,7 @@ class TrackPageState extends State<TrackPage> {
               revision != AppSessionService.instance.identityRevision) {
             return;
           }
-          _showSnack('Destination dispatched to ${_selectedNavigator.name}.');
+          _showSnack('Destination request sent to ${_selectedNavigator.name}.');
         } catch (_) {
           if (mounted &&
               revision == AppSessionService.instance.identityRevision) {
@@ -1116,7 +1120,7 @@ class TrackPageState extends State<TrackPage> {
         );
         if (!mounted) return;
         setState(() => _selectedNavigatorId = result.navigator.id);
-        _showSnack('Destination dispatched to ${result.navigator.name}.');
+        _showSnack('Destination request sent to ${result.navigator.name}.');
       } catch (_) {
         if (mounted) {
           _showSnack('Could not dispatch destination. Please retry.');

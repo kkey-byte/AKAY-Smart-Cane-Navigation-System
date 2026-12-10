@@ -12,7 +12,11 @@ function setup() {
   const at=path=>path.split('/').reduce((v,k)=>v?.[k],data);
   const put=(path,value)=>{const parts=path.split('/');let node=data;for(const key of parts.slice(0,-1)) node=node[key]??={};if(value===null) delete node[parts.at(-1)];else node[parts.at(-1)]=value;};
   const ref=path=>({get:async()=>({val:()=>at(path)??null}),set:async v=>put(path,v),
-    transaction:async fn=>{const v=fn(at(path));if(v!==undefined) put(path,v);},
+    transaction:async fn=>{
+      const v=fn(at(path));
+      if(v!==undefined) put(path,v);
+      return {committed:v!==undefined,snapshot:{val:()=>at(path)??null}};
+    },
     update:async v=>put(path,{...at(path),...v}),remove:async()=>put(path,null),child:key=>ref(`${path}/${key}`),
     orderByChild:()=>ref(path),limitToLast:()=>ref(path),limitToFirst:()=>ref(path),endAt:()=>ref(path)});
   const authorize=async(actor,uid)=>{
@@ -81,11 +85,14 @@ test('a recent confirmed position wins over a cancellation request',async()=>{
 test('cancel before acknowledgement removes delivery and reopening does not restart it',async()=>{
   const c=setup();
   const {assignment}=await c.reopen().send(caregiver,navigator.uid,{navigator_id:navigator.uid,destination:{...destination,name:'Test destination',address:''}});
+  await c.reopen().respond(navigator,assignment.id,'accept');
   assert.equal((await c.reopen().pending(navigator)).assignment.id,assignment.id);
   await c.service.cancel(navigator,assignment.id);
-  assert.equal(c.data.destination_assignments[navigator.uid],undefined);
+  assert.equal(c.data.destination_assignments?.[navigator.uid],undefined);
   assert.equal((await c.reopen().pending(navigator)).assignment,null);
+  assert.equal(c.data.destination_progress,undefined);
   // Also repair an older leftover delivery when a cancellation is retried.
+  c.data.destination_assignments={};
   c.data.destination_assignments[navigator.uid]=assignment;
   await c.service.cancel(navigator,assignment.id);
   assert.equal(c.data.destination_assignments[navigator.uid],undefined);
@@ -98,6 +105,28 @@ test('finishing an old journey never deletes a newer pending delivery',async()=>
   c.data.destination_assignments={[navigator.uid]:next};
   await c.service.cancel(navigator,c.assignment.id);
   assert.equal(c.data.destination_assignments[navigator.uid].id,next.id);
+});
+test('request decisions and trip outcomes reach the sending caregiver as separate notifications',async()=>{
+  const c=setup();
+  const requests=c.reopen();
+  const {assignment}=await requests.send(caregiver,navigator.uid,{navigator_id:navigator.uid,destination:{...destination,name:'Health center',address:''}});
+  await c.service.location(navigator,fix());
+  assert.equal((await c.service.list(caregiver)).notifications.length,0);
+  await requests.respond(navigator,assignment.id,'accept');
+  await requests.respond(navigator,assignment.id,'accept');
+  assert.deepEqual((await c.service.list(caregiver)).notifications.map(item=>item.status),['accepted']);
+  await c.service.dispatch();
+  assert.equal(c.sends.length,1);
+  assert.equal(c.sends[0].notification.title,'Destination request accepted');
+  await requests.acknowledge(navigator,assignment.id);
+  await c.service.location(navigator,fix());
+  const notifications=(await c.service.list(caregiver)).notifications;
+  assert.deepEqual(notifications.map(item=>item.status).sort(),['accepted','arrived']);
+  assert.equal(new Set(notifications.map(item=>item.id)).size,2);
+  const response=notifications.find(item=>item.status==='accepted');
+  await c.service.receipt(caregiver,response.id,'read');
+  await c.service.receipt(caregiver,response.id,'unread');
+  assert.equal((await c.service.list(caregiver)).notifications.find(item=>item.id===response.id).isRead,false);
 });
 test('orphaned pending delivery can be cancelled without progress metadata and cannot return after reopening',async()=>{
   const c=setup();

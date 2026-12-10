@@ -13,6 +13,10 @@ function arrived(destination,fix,now=Date.now()) {
 function createDestinationProgress(authorize,firebase,pool) {
   const ref=path=>firebase.database().ref(path);
   const current=uid=>ref(`destination_progress/${uid}`);
+  async function publish(notification) {
+    await ref(`destination_notifications/${notification.caregiver_uid}/${notification.id}`).transaction(old=>old||notification);
+    await ref(`destination_push_queue/${notification.id}`).transaction(old=>old||{...notification,nextAttemptAt:0});
+  }
   async function clearPending(uid,id,navigatorId) {
     await ref(`destination_assignments/${uid}`).transaction(old=>
       old?.id===id&&old.navigator_id===navigatorId?null:undefined);
@@ -61,19 +65,36 @@ function createDestinationProgress(authorize,firebase,pool) {
     const notification={id,navigator_uid:actor.uid,caregiver_uid:saved.caregiver_uid,caregiver_id:saved.caregiver_id,
       navigatorName:navigator.name||'Your navigator',status:saved.outcome,createdAt:saved.finishedAt};
     // Stable keys make retries safe after an uncertain network response.
-    await ref(`destination_notifications/${saved.caregiver_uid}/${id}`).transaction(old=>old||notification);
-    await ref(`destination_push_queue/${id}`).transaction(old=>old||{...notification,nextAttemptAt:0});
+    await publish(notification);
     await current(actor.uid).transaction(old=>old?.id===id?{...old,notified:true}:undefined);
     return {accepted:true};
   }
   return {
+    async recordDecision(request,navigator) {
+      await publish({
+        id:`response_${request.id}`,navigator_uid:request.navigator_uid,
+        caregiver_uid:request.caregiver_uid,caregiver_id:request.caregiver_id,
+        navigatorName:navigator.name||'Your navigator',status:request.status,
+        destinationName:request.destination.name,createdAt:request.respondedAt,
+      });
+    },
     async start(assignment) {
       const previous=(await current(assignment.navigator_uid).get()).val();
+      if(previous?.id===assignment.id) return;
+      if(assignment.respondedAt && previous?.respondedAt>assignment.respondedAt) return;
       if(previous&&!previous.outcome) {
         try {await finish({id:previous.navigator_id,uid:previous.navigator_uid,role:'visually_impaired'},previous.id,'not_arrived');}
         catch(error) {if(error.status!==403&&error.status!==404) throw error;}
       }
-      await current(assignment.navigator_uid).set(assignment);
+      await current(assignment.navigator_uid).transaction(old=>
+        old?.id===assignment.id || (assignment.respondedAt && old?.respondedAt>assignment.respondedAt)
+          ? undefined : assignment);
+      if(assignment.respondedAt) {
+        const terminal=(await ref(`destination_terminal/${assignment.navigator_uid}/${assignment.id}`).get()).val();
+        if(terminal?.navigator_id===assignment.navigator_id) {
+          await finish({id:assignment.navigator_id,uid:assignment.navigator_uid,role:'visually_impaired'},assignment.id,'not_arrived');
+        }
+      }
     },
     async location(actor,fix) {
       const value=(await current(actor.uid).get()).val();
@@ -97,10 +118,10 @@ function createDestinationProgress(authorize,firebase,pool) {
       return {notifications:notifications.sort((a,b)=>b.createdAt-a.createdAt)};
     },
     async receipt(actor,id,action) {
-      if(!validId(id)||!['read','dismiss'].includes(action)) throw new ApiError(400,'invalid_response','Invalid notification response.');
+      if(!validId(id)||!['read','unread','dismiss'].includes(action)) throw new ApiError(400,'invalid_response','Invalid notification response.');
       const {notifications}=await this.list(actor);
       if(!notifications.some(n=>n.id===id)) throw new ApiError(403,'access_revoked','Active navigator consent required.');
-      await ref(`destination_notifications/${actor.uid}/${id}`).update(action==='read'?{isRead:true}:{dismissed:true});
+      await ref(`destination_notifications/${actor.uid}/${id}`).update(action==='dismiss'?{dismissed:true}:{isRead:action==='read'});
       return {accepted:true};
     },
     async dispatch() {
@@ -113,8 +134,11 @@ function createDestinationProgress(authorize,firebase,pool) {
           const tokens=await pool.query('SELECT token,token_hash FROM akay_push_tokens WHERE caregiver_id=$1',[job.caregiver_id]);
           for(const token of tokens.rows) {
             if(job.sent?.[token.token_hash]) continue;
-            await send({token:token.token,notification:{title:job.status==='arrived'?'Navigator arrived':'Navigator has not arrived',
-              body:job.status==='arrived'?'Your navigator reached the assigned destination.':'Navigation to the assigned destination was cancelled before arrival.'},
+            const decision=job.status==='accepted'||job.status==='declined';
+            const title=decision?`Destination request ${job.status}`:job.status==='arrived'?'Navigator arrived':'Navigator has not arrived';
+            const body=decision?`${job.navigatorName} ${job.status} the request for ${job.destinationName}.`:
+              job.status==='arrived'?'Your navigator reached the assigned destination.':'Navigation to the assigned destination was cancelled before arrival.';
+            await send({token:token.token,notification:{title,body},
               data:{type:'destination_progress',notificationId:job.id},android:{priority:'high'},apns:{payload:{aps:{sound:'default'}}}});
             await queue.child(`sent/${token.token_hash}`).set(true);
           }

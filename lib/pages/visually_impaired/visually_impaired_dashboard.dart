@@ -2,6 +2,7 @@ import '../../widgets/shared/gabay_dashboard_backdrop.dart';
 import 'package:flutter/material.dart';
 
 import '../../services/app_session_service.dart';
+import '../../services/notification_service.dart';
 import '../../services/profile_service.dart';
 import '../../services/vi_navigation_session.dart';
 
@@ -39,11 +40,13 @@ class _VisuallyImpairedDashboardState extends State<VisuallyImpairedDashboard> {
   bool _profileError = false;
   final _trackKey = GlobalKey<TrackPageState>();
   final _navigationSession = ViNavigationSession.instance;
+  final _notifications = NotificationService.instance;
 
   @override
   void initState() {
     super.initState();
     _navigationSession.addListener(_onNavigationSessionChanged);
+    _notifications.addListener(_onNotificationsChanged);
     // Pull Users.name so the header shows a formal display name.
     _loadDisplayName();
   }
@@ -70,10 +73,12 @@ class _VisuallyImpairedDashboardState extends State<VisuallyImpairedDashboard> {
   @override
   void dispose() {
     _navigationSession.removeListener(_onNavigationSessionChanged);
+    _notifications.removeListener(_onNotificationsChanged);
     super.dispose();
   }
 
   void _onNavigationSessionChanged() => setState(() {});
+  void _onNotificationsChanged() => setState(() {});
 
   void _onNavTapped(int index) {
     if (_selectedIndex == index) return;
@@ -96,7 +101,11 @@ class _VisuallyImpairedDashboardState extends State<VisuallyImpairedDashboard> {
           index: _selectedIndex,
           children: [
             _buildHomePage(context),
-            TrackPage(key: _trackKey, role: TrackPageRole.navigator),
+            TrackPage(
+              key: _trackKey,
+              role: TrackPageRole.navigator,
+              onAssignedRouteStarted: _openTrackTab,
+            ),
             const VisuallyImpairedReportsPage(),
             const VisuallyImpairedProfilePage(),
           ],
@@ -146,7 +155,7 @@ class _VisuallyImpairedDashboardState extends State<VisuallyImpairedDashboard> {
                         nameFontSize: 18,
                         nameFontWeight: FontWeight.w400,
                         avatarUrl: AppSessionService.instance.profilePicture,
-                        unreadCount: 0,
+                        unreadCount: _notifications.unreadCount,
                         onNotificationTap: () =>
                             _pushPage(const ViNotificationsPage()),
                       ),

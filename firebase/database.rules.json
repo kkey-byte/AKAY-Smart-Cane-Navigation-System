@@ -59,6 +59,7 @@
       ".read": false,
       ".write": false
     },
+    "destination_requests": {".read": false, ".write": false},
     "destination_assignments": {
       ".read": false,
       ".write": false

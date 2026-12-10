@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../models/gabay_notification.dart';
 import '../models/cane_incident.dart';
+import '../models/destination_request.dart';
 import '../models/user_role.dart';
 import 'app_session_service.dart';
 import 'secure_api.dart';
@@ -18,13 +19,20 @@ class NotificationService extends ChangeNotifier {
   bool _initialized = false;
   final _emergencyEvents = StreamController<CaneIncident>.broadcast(sync: true);
   Stream<CaneIncident> get emergencyEvents => _emergencyEvents.stream;
+  final _destinationEvents = StreamController<String>.broadcast(sync: true);
+  Stream<String> get destinationEvents => _destinationEvents.stream;
+  final _seenDestinationEvents = <String>{};
+  DestinationRequest? destinationRequest;
+  String? destinationRequestError;
   final Map<String, bool> _incidentStates = {};
   int _generation = 0;
   String? _sessionKey;
   String? errorMessage;
   List<GabayNotification> get notifications =>
       List.unmodifiable(_notifications);
-  int get unreadCount => _notifications.where((n) => !n.isRead).length;
+  int get unreadCount =>
+      _notifications.where((n) => !n.isRead).length +
+      (destinationRequest?.isRead == false ? 1 : 0);
   bool get isEmpty => _notifications.isEmpty;
   List<GabayNotification> grouped(NotificationDateGroup group) =>
       _notifications.where((n) => n.dateGroup == group).toList();
@@ -37,7 +45,7 @@ class NotificationService extends ChangeNotifier {
 
   void _sessionChanged() {
     final session = AppSessionService.instance;
-    final key = session.isLoggedIn && session.role == UserRole.caregiver
+    final key = session.isLoggedIn && session.role != null
         ? '${session.identityRevision}:${session.userId}'
         : null;
     if (key == _sessionKey) return;
@@ -45,6 +53,25 @@ class NotificationService extends ChangeNotifier {
     reset();
     if (key == null) return;
     final generation = _generation;
+    if (session.role == UserRole.navigator) {
+      _destinationSubscription = api
+          .watchGet(_requestPath, interval: const Duration(seconds: 3))
+          .listen(
+            (data) {
+              if (generation == _generation) _applyRequest(data);
+            },
+            onError: (Object error) {
+              if (generation != _generation) return;
+              if (error is SecureApiException &&
+                  (error.status == 401 || error.status == 403)) {
+                destinationRequest = null;
+              }
+              destinationRequestError = 'Destination requests are unavailable.';
+              notifyListeners();
+            },
+          );
+      return;
+    }
     _destinationSubscription = api
         .watchGet(
           '/v2/destination-notifications',
@@ -198,6 +225,12 @@ class NotificationService extends ChangeNotifier {
     }
   }
 
+  void markDestinationAsUnread(String id) {
+    if (id.startsWith('destination:')) {
+      unawaited(_destinationResponse(id, 'unread'));
+    }
+  }
+
   void clearAll() {
     for (final n in List.of(_notifications)) {
       delete(n.id);
@@ -229,6 +262,9 @@ class NotificationService extends ChangeNotifier {
     _destinationSubscription = null;
     _notifications.clear();
     _incidentStates.clear();
+    _seenDestinationEvents.clear();
+    destinationRequest = null;
+    destinationRequestError = null;
     errorMessage = null;
     notifyListeners();
   }
@@ -243,25 +279,79 @@ class NotificationService extends ChangeNotifier {
         continue;
       }
       final arrived = row['status'] == 'arrived';
+      final decision =
+          row['status'] == 'accepted' || row['status'] == 'declined';
+      final name = row['navigatorName'] ?? 'Your navigator';
+      final title = decision
+          ? 'Destination request ${row['status']}'
+          : arrived
+          ? 'Navigator arrived'
+          : 'Navigator has not arrived';
+      final description = decision
+          ? '$name ${row['status']} the request for ${row['destinationName']}.'
+          : arrived
+          ? '$name reached the assigned destination.'
+          : '$name cancelled navigation to the assigned destination before arrival.';
       notifications.add(
         GabayNotification(
           id: 'destination:${row['id']}',
           category: NotificationCategory.location,
-          title: arrived ? 'Navigator arrived' : 'Navigator has not arrived',
-          description: arrived
-              ? '${row['navigatorName'] ?? 'Your navigator'} reached the assigned destination.'
-              : '${row['navigatorName'] ?? 'Your navigator'} cancelled navigation to the assigned destination before arrival.',
+          title: title,
+          description: description,
           createdAt: DateTime.fromMillisecondsSinceEpoch(
             (row['createdAt'] as num).toInt(),
           ),
           isRead: row['isRead'] == true,
-          destination: NotificationDestination.track,
+          destination: decision
+              ? NotificationDestination.none
+              : NotificationDestination.track,
         ),
       );
     }
     _notifications.removeWhere((n) => n.id.startsWith('destination:'));
     _notifications.addAll(notifications);
     notifyListeners();
+    for (final notification in notifications) {
+      if (_seenDestinationEvents.add(notification.id) && !notification.isRead) {
+        _destinationEvents.add(notification.description);
+      }
+    }
+  }
+
+  static const _requestPath = '/v2/destination-requests/current';
+
+  void _applyRequest(Map<String, dynamic> data) {
+    final raw = data['request'];
+    final request = raw is Map<String, dynamic>
+        ? DestinationRequest.fromJson(raw)
+        : null;
+    destinationRequest = request;
+    destinationRequestError = null;
+    notifyListeners();
+    if (request != null &&
+        request.isPending &&
+        _seenDestinationEvents.add(request.id) &&
+        !request.isRead) {
+      _destinationEvents.add(
+        '${request.caregiverName} sent you a destination: ${request.destinationName}.',
+      );
+    }
+  }
+
+  Future<void> reloadDestinationRequest() async {
+    final generation = _generation;
+    final data = await api.request('GET', _requestPath);
+    if (generation == _generation) _applyRequest(data);
+  }
+
+  Future<void> respondToDestinationRequest(String id, String action) async {
+    final generation = _generation;
+    final data = await api.request(
+      'POST',
+      '/v2/destination-requests/${Uri.encodeComponent(id)}/respond',
+      {'action': action},
+    );
+    if (generation == _generation) _applyRequest(data);
   }
 
   Future<void> _destinationResponse(String id, String action) async {
@@ -284,5 +374,16 @@ class NotificationService extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  @override
+  void dispose() {
+    AppSessionService.instance.removeListener(_sessionChanged);
+    _generation++;
+    unawaited(_subscription?.cancel());
+    unawaited(_destinationSubscription?.cancel());
+    unawaited(_emergencyEvents.close());
+    unawaited(_destinationEvents.close());
+    super.dispose();
   }
 }

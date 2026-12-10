@@ -530,6 +530,9 @@ class _NotificationsPageState extends State<NotificationsPage>
                 notification: item,
                 onTap: () => _handleTap(item),
                 onDismissed: () => _service.delete(item.id),
+                onMarkUnread: item.isRead && item.id.startsWith('destination:')
+                    ? () => _service.markDestinationAsUnread(item.id)
+                    : null,
               ),
             ),
           ),
