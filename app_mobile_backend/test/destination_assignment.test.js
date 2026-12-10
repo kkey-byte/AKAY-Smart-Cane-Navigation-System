@@ -26,8 +26,10 @@ function setup() {
       ref: path => ({
         get: async () => ({val: () => values.get(path) ?? null}),
         transaction: async fn => {
-          const value = fn(values.get(path) ?? null);
-          if (value !== undefined) values.set(path, value);
+          const proposal = fn(null);
+          const value = proposal !== undefined && values.has(path) ? fn(values.get(path)) : proposal;
+          if (value === null) values.delete(path);
+          else if (value !== undefined) values.set(path, value);
           return {committed: value !== undefined, snapshot: {val: () => values.get(path) ?? null}};
         },
       }),

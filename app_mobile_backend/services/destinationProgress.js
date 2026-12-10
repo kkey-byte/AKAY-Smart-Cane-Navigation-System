@@ -13,12 +13,14 @@ function arrived(destination,fix,now=Date.now()) {
 function createDestinationProgress(authorize,firebase,pool) {
   const ref=path=>firebase.database().ref(path);
   const current=uid=>ref(`destination_progress/${uid}`);
+  // A cold RTDB transaction first proposes against null even after a get().
+  const updateExisting=(reference,update)=>reference.transaction(old=>old==null?null:update(old));
   async function publish(notification) {
     await ref(`destination_notifications/${notification.caregiver_uid}/${notification.id}`).transaction(old=>old||notification);
     await ref(`destination_push_queue/${notification.id}`).transaction(old=>old||{...notification,nextAttemptAt:0});
   }
   async function clearPending(uid,id,navigatorId) {
-    await ref(`destination_assignments/${uid}`).transaction(old=>
+    await updateExisting(ref(`destination_assignments/${uid}`),old=>
       old?.id===id&&old.navigator_id===navigatorId?null:undefined);
   }
   async function closeDelivery(actor,id) {
@@ -54,19 +56,19 @@ function createDestinationProgress(authorize,firebase,pool) {
       const fix=(await ref(`phone_location/${actor.uid}`).get()).val();
       if(fix?.enabled!==false&&fix?.timestamp>=value.createdAt&&arrived(value.destination,fix)) status='arrived';
     }
-    await current(actor.uid).transaction(old=>old?.id===id&&!old.outcome?{...old,outcome:status,finishedAt:Date.now()}:undefined);
+    await updateExisting(current(actor.uid),old=>old.id===id&&!old.outcome?{...old,outcome:status,finishedAt:Date.now()}:undefined);
     const saved=(await current(actor.uid).get()).val();
     if(saved?.id!==id||!saved.outcome) return {accepted:false};
     await closeDelivery(actor,id);
     if(!canNotify) {
-      await current(actor.uid).transaction(old=>old?.id===id?{...old,notified:true,notificationSuppressed:true}:undefined);
+      await updateExisting(current(actor.uid),old=>old.id===id?{...old,notified:true,notificationSuppressed:true}:undefined);
       return {accepted:true};
     }
     const notification={id,navigator_uid:actor.uid,caregiver_uid:saved.caregiver_uid,caregiver_id:saved.caregiver_id,
       navigatorName:navigator.name||'Your navigator',status:saved.outcome,createdAt:saved.finishedAt};
     // Stable keys make retries safe after an uncertain network response.
     await publish(notification);
-    await current(actor.uid).transaction(old=>old?.id===id?{...old,notified:true}:undefined);
+    await updateExisting(current(actor.uid),old=>old.id===id?{...old,notified:true}:undefined);
     return {accepted:true};
   }
   return {

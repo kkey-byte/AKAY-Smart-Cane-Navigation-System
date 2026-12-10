@@ -5,6 +5,10 @@ const {ApiError} = require('./pairingService');
 function createDestinationAssignment(authorize, firebase, progress) {
   const ref = path => firebase.database().ref(path);
   const requests = uid => ref(`destination_requests/${uid}`);
+  // RTDB can invoke the first attempt with a cold null cache. A null proposal
+  // is a no-op for a missing node and lets the server retry against an existing row.
+  const updateExistingRequest = (uid, update) =>
+    requests(uid).transaction(current => current == null ? null : update(current));
   const fail = (status, message) => {
     throw new ApiError(status, 'destination_assignment', message);
   };
@@ -42,14 +46,14 @@ function createDestinationAssignment(authorize, firebase, progress) {
   async function notifyDecision(request, navigator) {
     if (!request.respondedAt || request.responsePublished) return;
     await progress?.recordDecision(request, navigator);
-    await requests(request.navigator_uid).transaction(current =>
+    await updateExistingRequest(request.navigator_uid, current =>
       current?.id === request.id && !current.responsePublished
         ? {...current, responsePublished: true}
         : undefined);
   }
 
   async function markDelivered(actor, id) {
-    await requests(actor.uid).transaction(current =>
+    await updateExistingRequest(actor.uid, current =>
       owns(actor, current) && current.id === id && current.status === 'accepted'
         ? {...current, delivered: true}
         : undefined);
@@ -109,15 +113,17 @@ function createDestinationAssignment(authorize, firebase, progress) {
       const receipt = action === 'read' || action === 'unread';
       const status = action === 'accept' ? 'accepted' : 'declined';
       const respondedAt = Date.now();
-      const result = await requests(actor.uid).transaction(current => {
+      const result = await updateExistingRequest(actor.uid, current => {
         if (!owns(actor, current) || current.id !== id) return;
         if (receipt) return {...current, isRead: action === 'read'};
         if (current.status === status) return current;
         if (current.status !== 'pending') return;
         return {...current, status, respondedAt, isRead: true};
       });
-      if (!result.committed) fail(409, 'This destination request has already changed.');
       const saved = result.snapshot.val();
+      if (!result.committed || !owns(actor, saved) || saved.id !== id) {
+        fail(409, 'This destination request has already changed.');
+      }
       if (!receipt) await notifyDecision(saved, actor);
       return {request: publicRequest(saved)};
     },

@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:app_mobile/main.dart';
 import 'package:app_mobile/models/gabay_notification.dart';
 import 'package:app_mobile/models/user_role.dart';
 import 'package:app_mobile/services/app_session_service.dart';
 import 'package:app_mobile/services/notification_service.dart';
 import 'package:app_mobile/services/secure_api.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -12,6 +14,92 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final decision in ['accept', 'decline']) {
+    testWidgets(
+      'Navigator sees the request on the current screen and can $decision',
+      (tester) async {
+        Map<String, dynamic>? request;
+        String? submittedDecision;
+        final service = await _mountNotificationApp(
+          tester,
+          UserRole.navigator,
+          (call) {
+            if (call.method == 'POST') {
+              submittedDecision = jsonDecode(call.body)['action'] as String;
+              request = {
+                ...request!,
+                'status': submittedDecision == 'accept'
+                    ? 'accepted'
+                    : 'declined',
+                'isRead': true,
+              };
+            }
+            return {'request': request};
+          },
+        );
+        request = {
+          'id': 'assigned-trip',
+          'caregiverName': 'Morgan',
+          'destination': {'name': 'Health center', 'address': ''},
+          'status': 'pending',
+        };
+        await _pollAndShowBanner(tester);
+        expect(find.text('Current screen'), findsOneWidget);
+        expect(
+          find.text('Morgan sent you a destination: Health center.'),
+          findsOneWidget,
+        );
+        expect(service.unreadCount, 1);
+        expect(submittedDecision, isNull);
+        await tester.tap(find.text('View'));
+        await tester.pumpAndSettle();
+        expect(find.text('Accept'), findsOneWidget);
+        expect(find.text('Decline'), findsOneWidget);
+        await tester.tap(
+          find.text(decision == 'accept' ? 'Accept' : 'Decline'),
+        );
+        await tester.pumpAndSettle();
+        expect(submittedDecision, decision);
+        expect(service.unreadCount, 0);
+        expect(
+          find.text(
+            decision == 'accept' ? 'Current screen' : 'Destination declined',
+          ),
+          findsOneWidget,
+        );
+        await _unmountNotificationApp(tester, service);
+      },
+    );
+  }
+  for (final status in ['accepted', 'declined']) {
+    testWidgets('Caregiver sees the $status decision on the current screen', (
+      tester,
+    ) async {
+      final outcomes = <Map<String, dynamic>>[];
+      final service = await _mountNotificationApp(
+        tester,
+        UserRole.caregiver,
+        (call) => call.url.path.endsWith('/alerts')
+            ? {'alerts': []}
+            : {'notifications': outcomes},
+      );
+      outcomes.add({
+        'id': 'response_assigned-trip',
+        'status': status,
+        'navigatorName': 'Alex',
+        'destinationName': 'Health center',
+        'createdAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      await _pollAndShowBanner(tester);
+      expect(find.text('Current screen'), findsOneWidget);
+      expect(
+        find.text('Alex $status the request for Health center.'),
+        findsOneWidget,
+      );
+      expect(service.unreadCount, 1);
+      await _unmountNotificationApp(tester, service);
+    });
+  }
   test(
     'destination outcomes appear in the existing feed and persist receipts',
     () async {
@@ -144,4 +232,50 @@ void main() {
       expect(service.unreadCount, 1);
     },
   );
+}
+
+Future<NotificationService> _mountNotificationApp(
+  WidgetTester tester,
+  UserRole role,
+  Map<String, dynamic> Function(http.Request) respond,
+) async {
+  SharedPreferences.setMockInitialValues({});
+  await AppSessionService.instance.loginSession(
+    userEmail: 'test@example.test',
+    userRole: role,
+    id: 'synthetic-${role.name}',
+  );
+  final service = NotificationService.forTest(
+    SecureApi(
+      idToken: () async => 'synthetic-token',
+      bases: ['http://synthetic.invalid/api'],
+      client: MockClient(
+        (call) async => http.Response(jsonEncode(respond(call)), 200),
+      ),
+    ),
+  );
+  await tester.pumpWidget(
+    MyApp(
+      notificationService: service,
+      home: const Scaffold(body: Text('Current screen')),
+    ),
+  );
+  service.initialize();
+  await tester.pump();
+  return service;
+}
+
+Future<void> _unmountNotificationApp(
+  WidgetTester tester,
+  NotificationService service,
+) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  service.dispose();
+  await tester.pump();
+}
+
+Future<void> _pollAndShowBanner(WidgetTester tester) async {
+  await tester.pump(const Duration(seconds: 3));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
 }

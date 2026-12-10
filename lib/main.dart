@@ -20,14 +20,14 @@ import 'dart:async';
 
 final _navigatorKey = GlobalKey<NavigatorState>();
 final _messengerKey = GlobalKey<ScaffoldMessengerState>();
-void _openDestinationNotifications() {
+void _openDestinationNotifications(NotificationService service) {
   final session = AppSessionService.instance;
   if (!session.isLoggedIn) return;
   _navigatorKey.currentState?.push(
     MaterialPageRoute<void>(
       builder: (_) => session.role == UserRole.navigator
-          ? const ViNotificationsPage()
-          : const NotificationsPage(),
+          ? ViNotificationsPage(service: service)
+          : NotificationsPage(service: service),
     ),
   );
 }
@@ -70,7 +70,10 @@ Future<void> _ensureFirebase() async {
 }
 
 class MyApp extends StatefulWidget {
-  const MyApp({super.key});
+  const MyApp({super.key, this.notificationService, this.home});
+
+  final NotificationService? notificationService;
+  final Widget? home;
 
   @override
   State<MyApp> createState() => _MyAppState();
@@ -83,6 +86,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   final List<String> _destinationMessages = [];
   bool _scheduled = false;
   int _revision = AppSessionService.instance.identityRevision;
+  late final _notificationService =
+      widget.notificationService ?? NotificationService.instance;
 
   bool get _caregiver =>
       AppSessionService.instance.isLoggedIn &&
@@ -93,13 +98,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     AppSessionService.instance.addListener(_sessionChanged);
-    _alerts = NotificationService.instance.emergencyEvents.listen((incident) {
+    _alerts = _notificationService.emergencyEvents.listen((incident) {
       _pending[incident.id] = incident;
       _scheduleAlerts();
     });
-    _destinations = NotificationService.instance.destinationEvents.listen((
-      message,
-    ) {
+    _destinations = _notificationService.destinationEvents.listen((message) {
       _destinationMessages.add(message);
       _scheduleAlerts();
     });
@@ -180,7 +183,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
               label: 'View',
               onPressed: () {
                 if (revision == AppSessionService.instance.identityRevision) {
-                  _openDestinationNotifications();
+                  _openDestinationNotifications(_notificationService);
                 }
               },
             ),
@@ -230,7 +233,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           themeMode: ThemeController.instance.themeMode,
           theme: GabayTheme.lightTheme,
           darkTheme: GabayTheme.darkTheme,
-          home: const SplashPage(),
+          home: widget.home ?? const SplashPage(),
         );
       },
     );
