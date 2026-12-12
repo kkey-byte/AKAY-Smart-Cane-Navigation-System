@@ -28,7 +28,6 @@ class EmailVerificationPage extends StatefulWidget {
 class _EmailVerificationPageState extends State<EmailVerificationPage> {
   bool _busy = false;
   String? _message;
-  bool _sent = false;
   late final _auth = widget.authService ?? AuthService.instance;
 
   @override
@@ -53,9 +52,17 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
     try {
       await task();
     } on AuthException catch (error) {
+      if (error.code == 'email_not_verified') {
+        _showVerificationDialog(
+          isError: true,
+          icon: Icons.error_outline_rounded,
+          title: 'Your email is still unverified',
+          message:
+              'Open the verification link in your inbox or spam folder, then try again.',
+        );
+        return;
+      }
       _show(switch (error.code) {
-        'email_not_verified' =>
-          'Your email is still unverified. Check your inbox or spam folder.',
         'auth_server_unreachable' =>
           'We couldn’t connect to AKAY. Please try again in a moment.',
         _ => error.message,
@@ -67,26 +74,68 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
     }
   }
 
-  void _show(String message, {bool sent = false}) {
-    if (mounted) {
-      setState(() {
-        _message = message;
-        _sent = sent;
-      });
-    }
+  void _show(String message) {
+    if (mounted) setState(() => _message = message);
   }
 
   Future<void> _send() => _run(() async {
     final sent = await _auth.sendVerificationEmail();
     if (sent) {
-      _show(
-        'Verification email sent. Check your spam folder if it’s missing.',
-        sent: true,
+      _showVerificationDialog(
+        icon: Icons.mark_email_read_outlined,
+        title: 'Verification email sent',
+        message:
+            'Check your inbox for the verification link. If you don’t see it, check your spam folder.',
       );
     } else {
       await _continue();
     }
   });
+
+  void _showVerificationDialog({
+    bool isError = false,
+    required IconData icon,
+    required String title,
+    required String message,
+  }) {
+    if (!mounted) return;
+    final colors = Theme.of(context).colorScheme;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        scrollable: true,
+        backgroundColor: isError
+            ? Color.alphaBlend(
+                colors.error.withValues(alpha: .05),
+                colors.surface,
+              )
+            : null,
+        icon: Icon(
+          icon,
+          size: 40,
+          color: isError ? colors.error : colors.primary,
+        ),
+        title: Text(
+          title,
+          style: isError ? TextStyle(color: colors.error) : null,
+        ),
+        content: Text(message, textAlign: TextAlign.center),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          FilledButton(
+            style: isError
+                ? FilledButton.styleFrom(
+                    backgroundColor: colors.error,
+                    foregroundColor: colors.onError,
+                  )
+                : null,
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _check() => _run(_continue);
 
@@ -111,9 +160,7 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final foreground = _sent
-        ? colors.onPrimaryContainer
-        : colors.onErrorContainer;
+    final foreground = colors.onErrorContainer;
     return GabayAuthScaffold(
       compactHeader: true,
       title: 'Verify your email',
@@ -144,19 +191,13 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
                 child: Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: _sent
-                        ? colors.primaryContainer
-                        : colors.errorContainer,
+                    color: colors.errorContainer,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        _sent ? Icons.check_circle_outline : Icons.info_outline,
-                        size: 20,
-                        color: foreground,
-                      ),
+                      Icon(Icons.info_outline, size: 20, color: foreground),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
@@ -188,6 +229,16 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
             const SizedBox(height: 4),
             TextButton(
               onPressed: _busy ? null : _signOut,
+              style: ButtonStyle(
+                overlayColor: WidgetStateProperty.resolveWith(
+                  (states) =>
+                      states.contains(WidgetState.hovered) &&
+                          !states.contains(WidgetState.focused) &&
+                          !states.contains(WidgetState.pressed)
+                      ? Colors.transparent
+                      : null,
+                ),
+              ),
               child: const Text('Sign out'),
             ),
           ],

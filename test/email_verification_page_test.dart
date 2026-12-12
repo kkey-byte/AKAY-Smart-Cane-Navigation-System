@@ -79,16 +79,42 @@ void main() {
       await tester.pumpAndSettle();
       expect(auth.sent, 1);
       expect(find.textContaining('Verification email sent'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('Verification email sent'), findsNothing);
+      final signOut = tester.widget<TextButton>(
+        find.widgetWithText(TextButton, 'Sign out'),
+      );
+      expect(
+        signOut.style!.overlayColor!.resolve({WidgetState.hovered}),
+        Colors.transparent,
+      );
 
       await tester.tap(find.text('I’ve verified my email'));
       await tester.pumpAndSettle();
       expect(find.textContaining('still unverified'), findsOneWidget);
+      final close = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Close'),
+      );
+      expect(
+        close.style!.backgroundColor!.resolve({}),
+        GabayTheme.lightTheme.colorScheme.error,
+      );
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('still unverified'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
       expect(find.text('Verify your email'), findsOneWidget);
 
       await tester.tap(find.text('Resend verification email'));
       await tester.pumpAndSettle();
       expect(auth.sent, 2);
       expect(find.textContaining('Verification email sent'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
     },
   );
 
