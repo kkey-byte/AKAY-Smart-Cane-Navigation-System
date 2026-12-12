@@ -4,6 +4,7 @@ import '../navigation/role_router.dart';
 import '../services/app_session_service.dart';
 import '../services/auth_service.dart';
 import '../widgets/auth/gabay_auth_scaffold.dart';
+import '../widgets/shared/gabay_detail_page_scaffold.dart';
 import 'login_page.dart';
 
 class EmailVerificationPage extends StatefulWidget {
@@ -27,6 +28,7 @@ class EmailVerificationPage extends StatefulWidget {
 class _EmailVerificationPageState extends State<EmailVerificationPage> {
   bool _busy = false;
   String? _message;
+  bool _sent = false;
   late final _auth = widget.authService ?? AuthService.instance;
 
   @override
@@ -51,11 +53,13 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
     try {
       await task();
     } on AuthException catch (error) {
-      _show(
-        error.code == 'email_not_verified'
-            ? 'Your email is still unverified. Open the link from your inbox and try again.'
-            : error.message,
-      );
+      _show(switch (error.code) {
+        'email_not_verified' =>
+          'Your email is still unverified. Check your inbox or spam folder.',
+        'auth_server_unreachable' =>
+          'We couldn’t connect to AKAY. Please try again in a moment.',
+        _ => error.message,
+      });
     } catch (_) {
       _show('That action could not be confirmed. Please try again.');
     } finally {
@@ -63,14 +67,22 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
     }
   }
 
-  void _show(String message) {
-    if (mounted) setState(() => _message = message);
+  void _show(String message, {bool sent = false}) {
+    if (mounted) {
+      setState(() {
+        _message = message;
+        _sent = sent;
+      });
+    }
   }
 
   Future<void> _send() => _run(() async {
     final sent = await _auth.sendVerificationEmail();
     if (sent) {
-      _show('Verification email sent. Check your inbox or spam folder.');
+      _show(
+        'Verification email sent. Check your spam folder if it’s missing.',
+        sent: true,
+      );
     } else {
       await _continue();
     }
@@ -96,35 +108,91 @@ class _EmailVerificationPageState extends State<EmailVerificationPage> {
   });
 
   @override
-  Widget build(BuildContext context) => GabayAuthScaffold(
-    title: 'Verify your email',
-    subtitle:
-        'Open the verification link in your inbox at ${widget.email}. '
-        'Then return to AKAY to continue.',
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_busy)
-          const LinearProgressIndicator(
-            semanticsLabel: 'Updating email verification',
-          ),
-        if (_message != null) ...[
-          Semantics(liveRegion: true, child: Text(_message!)),
-          const SizedBox(height: 12),
-        ],
-        FilledButton(
-          onPressed: _busy ? null : _check,
-          child: const Text('I’ve verified my email'),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final foreground = _sent
+        ? colors.onPrimaryContainer
+        : colors.onErrorContainer;
+    return GabayAuthScaffold(
+      compactHeader: true,
+      title: 'Verify your email',
+      subtitle: 'Open the link in your email, then return here to continue.',
+      child: GabayContentCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.mail_outline_rounded, color: colors.primary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(widget.email, style: theme.textTheme.titleMedium),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (_busy) ...[
+              const LinearProgressIndicator(
+                semanticsLabel: 'Updating email verification',
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (_message != null) ...[
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: _sent
+                        ? colors.primaryContainer
+                        : colors.errorContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        _sent ? Icons.check_circle_outline : Icons.info_outline,
+                        size: 20,
+                        color: foreground,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _message!,
+                          style: TextStyle(color: foreground),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            FilledButton(
+              onPressed: _busy ? null : _check,
+              child: const Text(
+                'I’ve verified my email',
+                textAlign: TextAlign.center,
+              ),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: _busy ? null : _send,
+              child: const Text(
+                'Resend verification email',
+                textAlign: TextAlign.center,
+              ),
+            ),
+            const SizedBox(height: 4),
+            TextButton(
+              onPressed: _busy ? null : _signOut,
+              child: const Text('Sign out'),
+            ),
+          ],
         ),
-        OutlinedButton(
-          onPressed: _busy ? null : _send,
-          child: const Text('Resend verification email'),
-        ),
-        TextButton(
-          onPressed: _busy ? null : _signOut,
-          child: const Text('Sign out'),
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:app_mobile/main.dart';
+import 'package:app_mobile/pages/visually_impaired/vi_notifications_page.dart';
+import 'package:app_mobile/theme/gabay_theme.dart';
 import 'package:app_mobile/models/gabay_notification.dart';
 import 'package:app_mobile/models/user_role.dart';
 import 'package:app_mobile/services/app_session_service.dart';
@@ -53,6 +55,8 @@ void main() {
         expect(submittedDecision, isNull);
         await tester.tap(find.text('View'));
         await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsOneWidget);
+        expect(find.text('Current screen'), findsOneWidget);
         expect(find.text('Accept'), findsOneWidget);
         expect(find.text('Decline'), findsOneWidget);
         await tester.tap(
@@ -71,6 +75,56 @@ void main() {
       },
     );
   }
+  testWidgets('View all reveals the address and actions at large text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final service = await _mountNotificationApp(
+      tester,
+      UserRole.navigator,
+      (_) => {
+        'request': {
+          'id': 'example',
+          'caregiverName': 'Morgan',
+          'destination': {
+            'name': 'Health center',
+            'address': 'Health center, Sample district',
+          },
+          'status': 'pending',
+          'isRead': true,
+        },
+      },
+    );
+    await service.reloadDestinationRequest();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: GabayTheme.darkTheme,
+        home: ViNotificationsPage(service: service),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Health center'), findsOneWidget);
+    expect(find.textContaining('Sample district'), findsNothing);
+    expect(find.text('Accept'), findsNothing);
+    await tester.ensureVisible(find.text('View all'));
+    await tester.tap(find.text('View all'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sample district'), findsOneWidget);
+    expect(find.text('Mark as unread'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    await _unmountNotificationApp(tester, service);
+  });
   for (final status in ['accepted', 'declined']) {
     testWidgets('Caregiver sees the $status decision on the current screen', (
       tester,

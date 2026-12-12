@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _PendingAuth implements AuthService {
   int sent = 0;
+  bool offline = false;
 
   @override
   Future<bool> sendVerificationEmail() async {
@@ -17,6 +18,9 @@ class _PendingAuth implements AuthService {
 
   @override
   Future<AuthResult> completeVerification() async {
+    if (offline) {
+      throw AuthException('CORS', code: 'auth_server_unreachable');
+    }
     throw AuthException('Verify your email first.', code: 'email_not_verified');
   }
 
@@ -26,6 +30,37 @@ class _PendingAuth implements AuthService {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('connection feedback stays readable on a narrow dark screen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: GabayTheme.darkTheme,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: EmailVerificationPage(
+          email: 'long.example.address@example.test',
+          checkOnOpen: true,
+          authService: _PendingAuth()..offline = true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('connect to AKAY'), findsOneWidget);
+    expect(find.textContaining('CORS'), findsNothing);
+    await tester.ensureVisible(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign out').hitTestable(), findsOneWidget);
+  });
 
   testWidgets(
     'sends on signup, resends on request, and stays gated until verified',

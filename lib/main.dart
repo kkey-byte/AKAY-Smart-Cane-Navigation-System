@@ -23,11 +23,16 @@ final _messengerKey = GlobalKey<ScaffoldMessengerState>();
 void _openDestinationNotifications(NotificationService service) {
   final session = AppSessionService.instance;
   if (!session.isLoggedIn) return;
-  _navigatorKey.currentState?.push(
+  final navigator = _navigatorKey.currentState;
+  if (navigator == null) return;
+  if (session.role == UserRole.navigator) {
+    showDestinationRequestDialog(navigator.context, service);
+    return;
+  }
+  if (session.role != UserRole.caregiver) return;
+  navigator.push(
     MaterialPageRoute<void>(
-      builder: (_) => session.role == UserRole.navigator
-          ? ViNotificationsPage(service: service)
-          : NotificationsPage(service: service),
+      builder: (_) => NotificationsPage(service: service),
     ),
   );
 }

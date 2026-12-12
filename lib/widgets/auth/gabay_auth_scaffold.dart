@@ -13,10 +13,12 @@ class GabayAuthScaffold extends StatelessWidget {
     required this.subtitle,
     required this.child,
     this.onBack,
+    this.compactHeader = false,
   });
   final String title, subtitle;
   final Widget child;
   final VoidCallback? onBack;
+  final bool compactHeader;
   @override
   Widget build(BuildContext context) {
     final g = context.gabay;
@@ -69,7 +71,7 @@ class GabayAuthScaffold extends StatelessWidget {
                         Align(
                           alignment: Alignment.centerLeft,
                           child: onBack == null
-                              ? const SizedBox(height: 36)
+                              ? SizedBox(height: compactHeader ? 8 : 36)
                               : IconButton(
                                   tooltip: 'Back',
                                   onPressed: onBack,
@@ -84,13 +86,17 @@ class GabayAuthScaffold extends StatelessWidget {
                             label: 'AKAY logo',
                             image: true,
                             child: SizedBox(
-                              width: 148,
-                              height: 148,
-                              child: const Center(child: GabayLogo(size: 142)),
+                              width: compactHeader ? 100 : 148,
+                              height: compactHeader ? 100 : 148,
+                              child: Center(
+                                child: GabayLogo(
+                                  size: compactHeader ? 100 : 142,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                        const SizedBox(height: 24),
+                        SizedBox(height: compactHeader ? 8 : 24),
                         Text(
                           title,
                           textAlign: TextAlign.center,
@@ -102,7 +108,7 @@ class GabayAuthScaffold extends StatelessWidget {
                           textAlign: TextAlign.center,
                           style: GabayTheme.bodyMedium(context),
                         ),
-                        const SizedBox(height: 28),
+                        SizedBox(height: compactHeader ? 16 : 28),
                         child,
                       ],
                     ),
