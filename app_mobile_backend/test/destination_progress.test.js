@@ -82,7 +82,7 @@ test('a recent confirmed position wins over a cancellation request',async()=>{
   assert.equal((await c.service.list(caregiver)).notifications[0].status,'arrived');
 });
 
-test('cancel before acknowledgement removes delivery and reopening does not restart it',async()=>{
+test('cancel before acknowledgement notifies the caregiver once and does not restart delivery',async()=>{
   const c=setup();
   const {assignment}=await c.reopen().send(caregiver,navigator.uid,{navigator_id:navigator.uid,destination:{...destination,name:'Test destination',address:''}});
   await c.reopen().respond(navigator,assignment.id,'accept');
@@ -91,12 +91,43 @@ test('cancel before acknowledgement removes delivery and reopening does not rest
   assert.equal(c.data.destination_assignments?.[navigator.uid],undefined);
   assert.equal((await c.reopen().pending(navigator)).assignment,null);
   assert.equal(c.data.destination_progress,undefined);
+  const notifications=(await c.service.list(caregiver)).notifications;
+  assert.equal(notifications.length,2);
+  assert.equal(notifications.find(item=>item.id===assignment.id).status,'not_arrived');
+  await c.service.dispatch();
+  const cancellation=c.sends.find(item=>item.data.notificationId===assignment.id);
+  assert.match(cancellation.notification.body,/cancelled before arrival/);
   // Also repair an older leftover delivery when a cancellation is retried.
   c.data.destination_assignments={};
   c.data.destination_assignments[navigator.uid]=assignment;
   await c.service.cancel(navigator,assignment.id);
+  await c.reopen().acknowledge(navigator,assignment.id);
+  await c.service.dispatch();
+  assert.equal(c.sends.filter(item=>item.data.notificationId===assignment.id).length,1);
   assert.equal(c.data.destination_assignments[navigator.uid],undefined);
   assert.equal((await c.reopen().pending(navigator)).assignment,null);
+});
+
+test('a cancellation retry keeps the accepted request outcome after a replacement',async()=>{
+  let failAudit=true;
+  const c=setup(async event=>{
+    if(failAudit&&event.action==='destination_outcome') throw new Error('Audit unavailable');
+  });
+  const requests=c.reopen();
+  const body={navigator_id:navigator.uid,destination:{...destination,name:'Test destination',address:''}};
+  const {assignment}=await requests.send(caregiver,navigator.uid,body);
+  await requests.respond(navigator,assignment.id,'accept');
+  await assert.rejects(c.service.cancel(navigator,assignment.id),/Audit unavailable/);
+  assert.equal((await requests.pending(navigator)).assignment,null);
+  const {assignment:replacement}=await requests.send(caregiver,navigator.uid,body);
+  await requests.respond(navigator,replacement.id,'accept');
+  await requests.acknowledge(navigator,replacement.id);
+  failAudit=false;
+  await c.service.cancel(navigator,assignment.id);
+  const notifications=(await c.service.list(caregiver)).notifications;
+  assert.equal(notifications.find(item=>item.id===assignment.id).status,'not_arrived');
+  assert.equal(c.data.destination_progress[navigator.uid].id,replacement.id);
+  assert.equal(c.data.destination_progress[navigator.uid].outcome,undefined);
 });
 
 test('finishing an old journey never deletes a newer pending delivery',async()=>{

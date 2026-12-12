@@ -23,10 +23,38 @@ function createDestinationProgress(authorize,firebase,pool,audit) {
     await updateExisting(ref(`destination_assignments/${uid}`),old=>
       old?.id===id&&old.navigator_id===navigatorId?null:undefined);
   }
-  async function closeDelivery(actor,id) {
-    await ref(`destination_terminal/${actor.uid}/${id}`).transaction(old=>
-      old?.navigator_id===actor.id?undefined:{navigator_id:actor.id,closedAt:Date.now()});
+  const terminal=(actor,id)=>ref(`destination_terminal/${actor.uid}/${id}`);
+  async function closeDelivery(actor,id,request) {
+    const closedAt=Date.now();
+    const result=await terminal(actor,id).transaction(old=>{
+      const marker=old?.navigator_id===actor.id?old:{navigator_id:actor.id,closedAt};
+      if(request&&!marker.unacknowledged) {
+        return {...marker,unacknowledged:{
+          caregiver_uid:request.caregiver_uid,caregiver_id:request.caregiver_id,
+          outcome:'not_arrived',finishedAt:marker.closedAt,
+        }};
+      }
+      return marker===old?undefined:marker;
+    });
     await clearPending(actor.uid,id,actor.id);
+    return result.snapshot.val();
+  }
+  async function notifyOutcome(actor,id,saved) {
+    let navigator;
+    try {navigator=await authorize({id:saved.caregiver_id,uid:saved.caregiver_uid,role:'caregiver'},actor.uid);}
+    catch(error) {if(error.status!==403 && error.status!==404) throw error;}
+    const activityId=await audit?.({
+      actorId:actor.id,navigatorId:actor.id,recipientId:saved.caregiver_id,shared:true,
+      action:'destination_outcome',recordId:id,module:'navigation',status:saved.outcome,
+      description:saved.outcome==='arrived'?'Arrived at the assigned destination.':'The assigned trip ended before arrival.',
+      eventKey:`destination:outcome:${id}`,occurredAt:saved.finishedAt,
+    });
+    if(!navigator) return false;
+    // Stable keys make retries safe after an uncertain network response.
+    await publish({id,navigator_uid:actor.uid,caregiver_uid:saved.caregiver_uid,caregiver_id:saved.caregiver_id,
+      navigatorName:navigator.name||'Your navigator',status:saved.outcome,createdAt:saved.finishedAt,
+      ...(activityId?{activityId}:{})});
+    return true;
   }
   async function send(message) {
     let timer;
@@ -38,44 +66,51 @@ function createDestinationProgress(authorize,firebase,pool,audit) {
   }
   async function finish(actor,id,status) {
     if(actor.role!=='visually_impaired'||!validId(id)) throw new ApiError(403,'navigator_required','Navigator account required.');
-    const value=(await current(actor.uid).get()).val();
+    let value=(await current(actor.uid).get()).val();
     if(!value || value.id!==id) {
-      // An orphaned delivery or a retry for a replaced trip must not restart it.
-      await closeDelivery(actor,id);
-      return value?{accepted:false,closed:true}:{accepted:true};
+      // The navigator can cancel as soon as the route is displayed, while
+      // acknowledgement is still pending and no progress record exists yet.
+      const request=(await ref(`destination_requests/${actor.uid}`).get()).val();
+      const accepted=request?.id===id&&request.navigator_id===actor.id&&
+        request.navigator_uid===actor.uid&&request.status==='accepted'&&!request.delivered;
+      const marker=await closeDelivery(actor,id,accepted?request:undefined);
+      if(!marker?.unacknowledged) return value?{accepted:false,closed:true}:{accepted:true};
+      // A concurrent acknowledgement may have created progress in the meantime.
+      value=(await current(actor.uid).get()).val();
+      if(value?.id!==id) {
+        if(!marker.outcomeHandled) {
+          const delivered=await notifyOutcome(actor,id,marker.unacknowledged);
+          await terminal(actor,id).update({outcomeHandled:true,notificationSuppressed:!delivered});
+        }
+        return {accepted:true};
+      }
     }
     if(value.navigator_id!==actor.id) return {accepted:false};
-    let navigator,canNotify=true;
-    try {navigator=await authorize({id:value.caregiver_id,uid:value.caregiver_uid,role:'caregiver'},actor.uid);}
-    catch(error) {if(error.status!==403 && error.status!==404) throw error;canNotify=false;}
     if(value.notified) {
       await closeDelivery(actor,id);
       return {accepted:true};
     }
-    if(status==='not_arrived'&&!value.outcome) {
+    const marker=(await terminal(actor,id).get()).val();
+    const earlyOutcome=marker?.navigator_id===actor.id?marker.unacknowledged:undefined;
+    if(earlyOutcome) {
+      status=earlyOutcome.outcome;
+    } else if(status==='not_arrived'&&!value.outcome) {
       const fix=(await ref(`phone_location/${actor.uid}`).get()).val();
       if(fix?.enabled!==false&&fix?.timestamp>=value.createdAt&&arrived(value.destination,fix)) status='arrived';
     }
-    await updateExisting(current(actor.uid),old=>old.id===id&&!old.outcome?{...old,outcome:status,finishedAt:Date.now()}:undefined);
+    await updateExisting(current(actor.uid),old=>old.id===id&&!old.outcome?
+      {...old,outcome:status,finishedAt:earlyOutcome?.finishedAt??Date.now()}:undefined);
     const saved=(await current(actor.uid).get()).val();
     if(saved?.id!==id||!saved.outcome) return {accepted:false};
-    const activityId=await audit?.({
-      actorId:actor.id,navigatorId:actor.id,recipientId:saved.caregiver_id,shared:true,
-      action:'destination_outcome',recordId:id,module:'navigation',status:saved.outcome,
-      description:saved.outcome==='arrived'?'Arrived at the assigned destination.':'The assigned trip ended before arrival.',
-      eventKey:`destination:outcome:${id}`,occurredAt:saved.finishedAt,
-    });
     await closeDelivery(actor,id);
-    if(!canNotify) {
-      await updateExisting(current(actor.uid),old=>old.id===id?{...old,notified:true,notificationSuppressed:true}:undefined);
-      return {accepted:true};
+    const delivered=earlyOutcome&&marker.outcomeHandled
+      ? !marker.notificationSuppressed
+      : await notifyOutcome(actor,id,saved);
+    if(earlyOutcome&&!marker.outcomeHandled) {
+      await terminal(actor,id).update({outcomeHandled:true,notificationSuppressed:!delivered});
     }
-    const notification={id,navigator_uid:actor.uid,caregiver_uid:saved.caregiver_uid,caregiver_id:saved.caregiver_id,
-      navigatorName:navigator.name||'Your navigator',status:saved.outcome,createdAt:saved.finishedAt,
-      ...(activityId?{activityId}:{})};
-    // Stable keys make retries safe after an uncertain network response.
-    await publish(notification);
-    await updateExisting(current(actor.uid),old=>old.id===id?{...old,notified:true}:undefined);
+    await updateExisting(current(actor.uid),old=>old.id===id?
+      {...old,notified:true,...(!delivered?{notificationSuppressed:true}:{})}:undefined);
     return {accepted:true};
   }
   return {
