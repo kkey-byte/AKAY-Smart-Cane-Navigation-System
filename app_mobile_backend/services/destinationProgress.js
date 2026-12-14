@@ -167,11 +167,21 @@ function createDestinationProgress(authorize,firebase,pool,audit) {
     cancel:(actor,id)=>finish(actor,id,'not_arrived'),
     async list(actor) {
       if(actor.role!=='caregiver') throw new ApiError(403,'caregiver_required','Caregiver account required.');
-      const values=(await ref(`destination_notifications/${actor.uid}`).orderByChild('createdAt').limitToLast(100).get()).val()||{};
+      const values=(await ref(`destination_notifications/${actor.uid}`).get()).val()||{};
       const notifications=[];
+      // Recheck consent on every request, once per distinct navigator.
+      const access=new Map();
       for(const value of Object.values(values)) {
         if(value.caregiver_id!==actor.id) continue;
-        try {await authorize(actor,value.navigator_uid);} catch(error) {if(error.status===403||error.status===404) continue;throw error;}
+        const uid=value.navigator_uid;
+        if(!access.has(uid)) {
+          try {await authorize(actor,uid);access.set(uid,true);}
+          catch(error) {
+            if(error.status!==403&&error.status!==404) throw error;
+            access.set(uid,false);
+          }
+        }
+        if(!access.get(uid)) continue;
         notifications.push(value);
       }
       return {notifications:notifications.sort((a,b)=>b.createdAt-a.createdAt)};
@@ -191,18 +201,24 @@ function createDestinationProgress(authorize,firebase,pool,audit) {
         try {
           await authorize({id:job.caregiver_id,uid:job.caregiver_uid,role:'caregiver'},job.navigator_uid);
           const tokens=await pool.query('SELECT token,token_hash FROM akay_push_tokens WHERE caregiver_id=$1',[job.caregiver_id]);
+          let retry=false;
           for(const token of tokens.rows) {
             if(job.sent?.[token.token_hash]) continue;
             const decision=job.status==='accepted'||job.status==='declined';
-            const title=decision?`Destination request ${job.status}`:job.status==='arrived'?'Navigator arrived':'Navigator has not arrived';
+            const title=decision?`Destination request ${job.status}`:job.status==='arrived'?'Navigator arrived':'Assigned trip cancelled';
             const body=decision?`${job.navigatorName} ${job.status} the request for ${job.destinationName}.`:
               job.status==='arrived'?'Your navigator reached the assigned destination.':'Navigation to the assigned destination was cancelled before arrival.';
-            await send({token:token.token,notification:{title,body},
-              data:{type:'destination_progress',notificationId:job.id},android:{priority:'high'},apns:{payload:{aps:{sound:'default'}}}});
+            try {
+              await send({token:token.token,notification:{title,body},
+                data:{type:'destination_progress',notificationId:job.id},android:{priority:'high'},apns:{payload:{aps:{sound:'default'}}}});
+            } catch {
+              retry=true;
+              continue;
+            }
             await queue.child(`sent/${token.token_hash}`).set(true);
           }
           // Retain jobs without tokens so later device registration can receive them.
-          if(tokens.rows.length) await queue.remove();
+          if(tokens.rows.length&&!retry) await queue.remove();
           else await queue.update({nextAttemptAt:Date.now()+30000});
         } catch(error) {
           if(error.status===403||error.status===404) await queue.remove();

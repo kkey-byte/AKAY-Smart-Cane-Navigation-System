@@ -99,6 +99,42 @@ test('pending requests can be replaced and an unrelated or revoked account canno
   assert.equal(decisions.size, 0);
 });
 
+test('read and replaced requests remain until deleted and cannot start navigation', async () => {
+  const {service, revoke} = setup();
+  const {assignment: first} = await service.send(caregiver, navigator.uid, body);
+  await service.respond(navigator, first.id, 'read');
+  const {assignment: second} = await service.send(caregiver, navigator.uid, body);
+  await service.respond(navigator, second.id, 'decline');
+  const {assignment: third} = await service.send(caregiver, navigator.uid, body);
+  const {history} = await service.current(navigator);
+  assert.deepEqual(history.map(item => item.status).sort(), ['declined', 'replaced']);
+  assert.ok(history.every(item => item.isRead && !item.caregiver_id));
+  await assert.rejects(service.respond(navigator, first.id, 'accept'), {status: 404});
+  await service.respond(navigator, first.id, 'unread');
+  assert.equal((await service.current(navigator)).history.find(item => item.id === first.id).isRead, false);
+  await service.respond(navigator, first.id, 'dismiss');
+  await service.respond(navigator, third.id, 'accept');
+  await service.respond(navigator, third.id, 'dismiss');
+  assert.equal((await service.pending(navigator)).assignment.id, third.id);
+  const feed = await service.current(navigator);
+  assert.equal(feed.request, null);
+  assert.deepEqual(feed.history.map(item => item.id), [second.id]);
+  revoke();
+  assert.deepEqual((await service.current(navigator)).history, []);
+});
+
+test('bulk receipts affect only the chosen navigator notifications', async () => {
+  const {service} = setup();
+  const ids = [];
+  for (let i = 0; i < 3; i++) ids.push((await service.send(caregiver, navigator.uid, body)).assignment.id);
+  await assert.rejects(service.receipts(caregiver, ids, 'dismiss'), {status: 403});
+  const read = await service.receipts(navigator, ids, 'read');
+  assert.ok(read.request.isRead && read.history.every(item => item.isRead));
+  const cleared = await service.receipts(navigator, ids.slice(0, 2), 'dismiss');
+  assert.equal(cleared.request.id, ids[2]);
+  assert.deepEqual(cleared.history, []);
+});
+
 test('watching the latest request recovers a recorded decision after a publish failure', async () => {
   const {service, decisions, deliveryFails} = setup();
   const {assignment: {id}} = await service.send(caregiver, navigator.uid, body);

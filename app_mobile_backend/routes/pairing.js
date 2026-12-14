@@ -39,6 +39,7 @@ router.get('/activity-logs',route(req=>audit.list(req.actor,req.query)));
 router.post('/navigators/:uid/destination',route(req=>destinations.send(req.actor,req.params.uid,req.body||{})));
 router.get('/destination',route(req=>destinations.pending(req.actor)));
 router.get('/destination-requests/current',route(req=>destinations.current(req.actor)));
+router.post('/destination-requests/receipts',route(req=>destinations.receipts(req.actor,req.body?.ids,req.body?.action)));
 router.post('/destination-requests/:id/respond',route(req=>destinations.respond(req.actor,req.params.id,req.body?.action)));
 router.post('/destination/:id/acknowledge',route(req=>destinations.acknowledge(req.actor,req.params.id)));
 router.post('/destination/:id/cancel',route(req=>progress.cancel(req.actor,req.params.id)));

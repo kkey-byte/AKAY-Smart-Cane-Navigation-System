@@ -23,12 +23,24 @@ function setup(audit) {
     if(!allowed||actor.id!==caregiver.id||uid!==navigator.uid) throw Object.assign(new Error('Revoked'),{status:403});
     return {id:navigator.id,name:'Test navigator'};
   };
-  const firebase={database:()=>({ref}),messaging:()=>({send:async message=>{if(failPush) throw new Error('Offline');sends.push(message);}})};
-  const service=createDestinationProgress(authorize,firebase,{query:async()=>({rows:[{token:'test-token',token_hash:'hash'}]})},audit);
+  const tokens=[{token:'test-token',token_hash:'hash'}];
+  const firebase={database:()=>({ref}),messaging:()=>({send:async message=>{if(failPush||message.token==='broken') throw new Error('Offline');sends.push(message);}})};
+  const service=createDestinationProgress(authorize,firebase,{query:async()=>({rows:tokens})},audit);
   const assignment={id:'assignment-1',navigator_id:navigator.id,navigator_uid:navigator.uid,
     caregiver_id:caregiver.id,caregiver_uid:caregiver.uid,createdAt:Date.now()-1000,destination};
-  return {service,data,sends,assignment,reopen:()=>createDestinationAssignment(authorize,firebase,service),revoke:()=>{allowed=false;},failPush:value=>{failPush=value;}};
+  return {service,data,sends,tokens,assignment,reopen:()=>createDestinationAssignment(authorize,firebase,service),revoke:()=>{allowed=false;},failPush:value=>{failPush=value;}};
 }
+test('a failing device cannot block or duplicate the cancellation on another device',async()=>{
+  const c=setup();
+  c.tokens.unshift({token:'broken',token_hash:'other'});
+  await c.service.start(c.assignment);
+  await c.service.cancel(navigator,c.assignment.id);
+  await c.service.dispatch();
+  assert.equal(c.sends[0].notification.title,'Assigned trip cancelled');
+  c.tokens[0].token='recovered';
+  await c.service.dispatch();
+  assert.deepEqual(c.sends.map(message=>message.token),['test-token','recovered']);
+});
 test('arrival requires a fresh accurate fix near the destination',()=>{
   assert.equal(arrived(destination,fix()),true);
   for(const change of [{accuracy:100},{accuracy:null},{timestamp:Date.now()-60000},{latitude:11},{latitude:NaN}])
@@ -58,6 +70,20 @@ test('cancel before arrival reports not arrived; receipts and revocation are enf
   c.revoke();assert.equal((await c.service.list(caregiver)).notifications.length,0);
   await c.service.dispatch();assert.equal(c.sends.length,0);
   await assert.rejects(c.service.receipt(caregiver,c.assignment.id,'dismiss'));
+});
+test('the oldest read notification remains accessible beyond 100 items',async()=>{
+  const c=setup();
+  const rows={};
+  for(let i=0;i<105;i++) {
+    rows[i]={id:String(i),caregiver_id:caregiver.id,navigator_uid:navigator.uid,createdAt:i,isRead:true};
+  }
+  c.data.destination_notifications={[caregiver.uid]:rows};
+  const feed=await c.service.list(caregiver);
+  assert.equal(feed.notifications.length,105);
+  assert.equal(feed.notifications.at(-1).id,'0');
+  await c.service.receipt(caregiver,'0','dismiss');
+  assert.equal(rows[0].dismissed,true);
+  assert.equal(rows[1].dismissed,undefined);
 });
 test('wrong account cannot cancel and push failures leave a retry job',async()=>{
   const c=setup();await c.service.start(c.assignment);

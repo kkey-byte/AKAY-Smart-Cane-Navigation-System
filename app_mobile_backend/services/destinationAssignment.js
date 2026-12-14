@@ -31,9 +31,9 @@ function createDestinationAssignment(authorize, firebase, progress) {
     return navigator;
   }
 
-  async function read(actor) {
+  async function read(actor, stored) {
     requireNavigator(actor);
-    const request = (await requests(actor.uid).get()).val();
+    const request = stored === undefined ? (await requests(actor.uid).get()).val() : stored;
     if (!owns(actor, request)) return null;
     try {
       await authorizedNavigator(request);
@@ -41,7 +41,9 @@ function createDestinationAssignment(authorize, firebase, progress) {
       if (error.status === 403 || error.status === 404) return null;
       throw error;
     }
-    return logRequest(request);
+    // Keep notification history out of the assignment and trip progress payloads.
+    const {history, ...latest} = request;
+    return logRequest(latest);
   }
 
   async function logRequest(request) {
@@ -101,31 +103,90 @@ function createDestinationAssignment(authorize, firebase, progress) {
         if (current && current.id !== previous?.id) return;
         if (previousAuthorized && current?.status === 'accepted' && !current.delivered) return;
         if (previousAuthorized && current?.respondedAt && !current.responsePublished) return;
-        return assignment;
+        if (!current || current.navigator_id !== navigator.id || current.navigator_uid !== uid) return assignment;
+        // Archive atomically with replacement, including concurrent read receipts.
+        const history = {...current.history};
+        if (!current.dismissed) {
+          history[current.id] = {
+            ...publicRequest(current), caregiver_id: current.caregiver_id, caregiver_uid: current.caregiver_uid,
+            destination: {name: current.destination.name, address: current.destination.address},
+            status: current.status === 'pending' ? 'replaced' : current.status,
+          };
+        }
+        return {...assignment, history};
       });
       if (!result.committed) fail(409, 'A destination changed or is still being opened. Try again shortly.');
       return {assignment: await logRequest(assignment)};
     },
 
     async current(actor) {
-      const request = await read(actor);
+      requireNavigator(actor);
+      const stored = (await requests(actor.uid).get()).val();
+      const request = await read(actor, stored);
       if (request?.respondedAt && !request.responsePublished) {
         await notifyDecision(request, actor);
       }
-      return {request: publicRequest(request)};
+      const history = [];
+      const allowed = new Map();
+      if (owns(actor, stored)) {
+        for (const item of Object.values(stored.history || {})) {
+          if (!allowed.has(item.caregiver_id)) {
+            try {
+              await authorizedNavigator({...item, navigator_id: actor.id, navigator_uid: actor.uid});
+              allowed.set(item.caregiver_id, true);
+            } catch (error) {
+              if (error.status !== 403 && error.status !== 404) throw error;
+              allowed.set(item.caregiver_id, false);
+            }
+          }
+          if (allowed.get(item.caregiver_id)) history.push(publicRequest(item));
+        }
+      }
+      return {request: request?.dismissed ? null : publicRequest(request),
+        history: history.sort((a,b) => b.createdAt - a.createdAt)};
+    },
+
+    async receipts(actor, ids, action) {
+      requireNavigator(actor);
+      if (!Array.isArray(ids) || !ids.length || !['read', 'unread', 'dismiss'].includes(action)) {
+        fail(400, 'Invalid notification response.');
+      }
+      const feed = await this.current(actor);
+      const visible = new Set(feed.history.map(item => item.id));
+      if (feed.request) visible.add(feed.request.id);
+      if (!ids.every(id => visible.has(id))) fail(404, 'Notification unavailable.');
+      // Only apply the IDs shown when the user confirmed the action.
+      const result = await updateExistingRequest(actor.uid, current => {
+        if (!owns(actor, current)) return;
+        const history = {...current.history};
+        const next = {...current, history};
+        for (const id of ids) {
+          if (current.id === id) {
+            if (action === 'dismiss') next.dismissed = true;
+            else next.isRead = action === 'read';
+          } else if (history[id]?.id !== id) return;
+          else if (action === 'dismiss') delete history[id];
+          else history[id] = {...history[id], isRead: action === 'read'};
+        }
+        return next;
+      });
+      if (!result.committed) fail(409, 'Notification changed.');
+      return this.current(actor);
     },
 
     async respond(actor, id, action) {
       requireNavigator(actor);
-      if (!['accept', 'decline', 'read', 'unread'].includes(action)) fail(400, 'Invalid request response.');
+      if (['read', 'unread', 'dismiss'].includes(action)) {
+        return this.receipts(actor, [id], action);
+      }
+      if (!['accept', 'decline'].includes(action)) fail(400, 'Invalid request response.');
       const request = await read(actor);
-      if (!request || request.id !== id) fail(404, 'This destination request is no longer available.');
-      const receipt = action === 'read' || action === 'unread';
+      if (!request || request.dismissed || request.id !== id) fail(404, 'This destination request is no longer available.');
       const status = action === 'accept' ? 'accepted' : 'declined';
       const respondedAt = Date.now();
       const result = await updateExistingRequest(actor.uid, current => {
         if (!owns(actor, current) || current.id !== id) return;
-        if (receipt) return {...current, isRead: action === 'read'};
+        if (current.dismissed) return;
         if (current.status === status) return current;
         if (current.status !== 'pending') return;
         return {...current, status, respondedAt, isRead: true};
@@ -134,8 +195,8 @@ function createDestinationAssignment(authorize, firebase, progress) {
       if (!result.committed || !owns(actor, saved) || saved.id !== id) {
         fail(409, 'This destination request has already changed.');
       }
-      if (!receipt) await notifyDecision(saved, actor);
-      return {request: publicRequest(saved)};
+      await notifyDecision(saved, actor);
+      return this.current(actor);
     },
 
     async pending(actor) {
